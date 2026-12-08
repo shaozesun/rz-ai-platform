@@ -17,6 +17,22 @@ def plan(name='供应商管理流程', date='2026-11-23 00:00:00'):
 
 
 class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
+    def test_customer_service_year_position_and_session_number(self):
+        for name in ('客户服务部-客户服务培训四', '数据中心运维A1分部-2026客户服务培训四',
+                     '平湖客服部-2026客户服务培训四'):
+            result = audit(snapshot([training('1', name)]), {'items': [plan('客户服务培训2026'), plan('信息安全培训2026年客服部')]})
+            self.assertEqual(result['matched'], 1, name)
+            self.assertEqual(result['details'][0]['project'], '客户服务培训2026')
+        result = audit(snapshot([training('1', '2026客户服务培训四')]),
+                       {'items': [plan('客户服务培训2026', '2026-11-16 00:00:00')]})
+        self.assertEqual(result['mismatched'], 1)
+        result = audit(snapshot([training('1', '2026客户服务培训四与信息安全培训')]),
+                       {'items': [plan('客户服务培训2026'), plan('信息安全培训')]})
+        self.assertEqual(result['unconfirmed'], 1)
+        result = audit(snapshot([training('1', '110kv变电站操作培训')]),
+                       {'items': [plan('220kv变电站操作培训')]})
+        self.assertEqual(result['unconfirmed'], 1)
+
     def test_matching_week_uses_report_scope_and_ignores_link_flag(self):
         s = snapshot([training('1', 'LFA8-供应商管理流程（2026年48周）'),
                           training('2', 'LFA8-供应商管理流程（重考1）')])

@@ -72,7 +72,7 @@ def render_pdf(snapshot, target: Path, font: str, scope: str):
         if not rows:
             return p('本期无对应记录。')
         t = LongTable([[p(h, small) for h in headers]] + [[p(c, small) for c in row] for row in rows],
-                      colWidths=widths, repeatRows=1, hAlign='LEFT')
+                      colWidths=widths, repeatRows=1, hAlign='LEFT', splitInRow=1)
         t.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), TINT), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
             ('LEFTPADDING', (0, 0), (-1, -1), 5), ('RIGHTPADDING', (0, 0), (-1, -1), 5),
@@ -157,22 +157,24 @@ def render_pdf(snapshot, target: Path, font: str, scope: str):
               p('时间状态按取数时的开始、结束时间判定；全员合格按该项培训全部人员完成状态判定。'),
               table(['时间状态','培训活动数','参训人次','合格人次','不合格人次','合格率'],
                     [[x['phase'],x['activities'],x['total'],x['passed'],x['pending'],pct(x['pass_rate'])]
-                     for x in a['by_phase'] if x['phase'] in ('已到期','进行中')],[80,80,90,85,90,85]),
-              section('未合格培训','training-pending-activities',level=1)]
-    incomplete=[x for x in a['activities'] if x['phase']=='已到期' and (x['pending'] or x['unknown'])]
-    story.append(table(['培训类型','培训名称','开始时间','结束时间','未合格人次'],
-                       [[x['type'],x['name'],x['start'],x['end'],x['pending']] for x in sorted(incomplete,key=lambda x:(x['type']!='首考',x['name']))], [50,210,90,90,70]))
+                     for x in a['by_phase'] if x['phase'] in ('已到期','进行中')],[80,80,90,85,90,85])]
     expired_pending = [x for x in a['pending'] if x['phase']=='已到期']
     expired_people = len({x['user_id'] for x in expired_pending})
     expired_unwatched = sum(x['watch_status']=='未观看' for x in expired_pending)
     story += [section('未合格人员清单','training-pending-people',level=1),
               p(f"已到期培训中未合格 {len(expired_pending)} 人次，涉及 {expired_people} 人，其中未观看 {expired_unwatched} 人次。首考与补考按类型分组排列于同一张表。")]
-    # Retain one table; use the source pending records to keep training type explicit.
-    activity_types={x['name']:x['type'] for x in a['activities']}
-    exceptions=sorted(a['exception_rows'],key=lambda x:(activity_types.get(x['activity'])!='首考',x['activity'],x['dept']))
-    story.append(table(['类型','部门','培训名称','创建人','开始时间','结束时间','未观看名单','不合格人员'],
-                       [[activity_types.get(x['activity'],'未提供'),x['dept'],x['activity'],x['creator'],x['start'],x['end'],
-                         '、'.join(x['unwatched']) or '—','、'.join(x['unqualified']) or '—'] for x in exceptions], [30,65,115,35,60,60,70,75]))
+    # Group by activity ID; each person's own department stays beside their name.
+    exceptions = {}
+    for item in expired_pending:
+        group = exceptions.setdefault(item['activity_id'], {**item, 'unwatched': [], 'unqualified': []})
+        name = f"（{item['dept'].replace(' / ', '/')}）{item['name']}"
+        if item['watch_status'] == '观看状态待核对':
+            name += '（观看状态待核对）'
+        group['unwatched' if item['watch_status'] == '未观看' else 'unqualified'].append(name)
+    rows = sorted(exceptions.values(), key=lambda x:(x['type']!='首考', x['activity'], x['activity_id']))
+    story.append(table(['类型','培训名称','开始时间','结束时间','未观看名单','不合格人员'],
+                       [[x['type'],x['activity'],x['start'],x['end'],
+                         '\n'.join(x['unwatched']) or '—','\n'.join(x['unqualified']) or '—'] for x in rows], [30,110,60,60,125,125]))
 
     history = a.get('retake_history')
     from .retake_history import compact_unresolved
