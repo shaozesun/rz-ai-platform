@@ -138,6 +138,7 @@ BUILTIN_PERMISSIONS: list[Permission] = [
   Permission(perm_key='ai:doc_update', resource='ai', action='doc_update', description='合规检查 · 文档更新'),
   Permission(perm_key='ai:infrared_quality', resource='ai', action='infrared_quality', description='合规检查 · 红外质量检测'),
   Permission(perm_key='ai:drill_audit', resource='ai', action='drill_audit', description='合规检查 · 应急演练审查'),
+  Permission(perm_key='ai:supplier_compliance', resource='ai', action='supplier_compliance', description='合规检查 · 供应商服务'),
   Permission(perm_key='scheduled_task:manage', resource='scheduled_task', action='manage', description='定时任务管理'),
   Permission(perm_key='system:admin', resource='system', action='admin', description='系统管理'),
 ]
@@ -152,7 +153,7 @@ BUILTIN_ROLES: list[dict] = [
     'description': '拥有所有 AI 能力和系统管理权限',
     'permissions': ['system:admin', 'ai:chat', 'ai:agent', 'ai:knowledge', 'ai:risk', 'ai:fire_safety', 'ai:video', 'scheduled_task:manage',
                     'ai:analysis_report', 'ai:change_notice', 'ai:incident_stats', 'ai:change_forecast',
-                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit'],
+                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit', 'ai:supplier_compliance'],
     'is_builtin': True,
   },
   {
@@ -168,7 +169,7 @@ BUILTIN_ROLES: list[dict] = [
     'description': '可使用全部 AI 功能（知识库、隐患识别、消防配置、视频生成）',
     'permissions': ['ai:chat', 'ai:agent', 'ai:knowledge', 'ai:risk', 'ai:fire_safety', 'ai:video',
                     'ai:analysis_report', 'ai:change_notice', 'ai:incident_stats', 'ai:change_forecast',
-                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit'],
+                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit', 'ai:supplier_compliance'],
     'is_builtin': True,
   },
   {
@@ -177,7 +178,7 @@ BUILTIN_ROLES: list[dict] = [
     'description': '可使用 AI Agent 对话和 DCIM 工具查询',
     'permissions': ['ai:chat', 'ai:agent', 'ai:knowledge',
                     'ai:analysis_report', 'ai:change_notice', 'ai:incident_stats', 'ai:change_forecast',
-                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit'],
+                    'ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit', 'ai:supplier_compliance'],
     'is_builtin': True,
   },
 ]

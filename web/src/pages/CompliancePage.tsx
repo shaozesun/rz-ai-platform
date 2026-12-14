@@ -798,7 +798,7 @@ export default function CompliancePage() {
         )}
         {hasPermission('ai:infrared_quality') && <InfraredQualityPanel />}
         {hasPermission('ai:drill_audit') && <DrillAuditPanel />}
-        <SupplierCompliancePanel />
+        {hasPermission('ai:supplier_compliance') && <SupplierCompliancePanel />}
       </div>
 
       {/* 看板 portal 到 body；关闭时顺手刷新最近一期，避免汇总卡落后 */}

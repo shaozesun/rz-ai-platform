@@ -1695,7 +1695,7 @@ _supplier_compliance_task: asyncio.Task | None = None
 
 
 @router.get('/supplier-compliance/departments')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def get_supplier_compliance_departments(request: Request):
   """可检查的楼宇清单：取文档更新的园区×楼宇，供「检查楼宇」下拉使用。
 
@@ -1713,7 +1713,7 @@ async def get_supplier_compliance_departments(request: Request):
 
 
 @router.get('/supplier-compliance/overview')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def get_supplier_compliance_overview(request: Request):
   """看板：开关、是否在跑、历史批次列表与最新批次汇总。"""
   from config.settings import settings
@@ -1727,7 +1727,7 @@ async def get_supplier_compliance_overview(request: Request):
 
 
 @router.post('/supplier-compliance/run')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def trigger_supplier_compliance_run(request: Request):
   """后台执行一次季度检查；body 可传 {period: '2026Q4', dept_ids: [...]}。"""
   global _supplier_compliance_task
@@ -1754,7 +1754,7 @@ async def trigger_supplier_compliance_run(request: Request):
 
 
 @router.get('/supplier-compliance/runs/{run_id}/issues')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def get_supplier_compliance_issues(
   run_id: str,
   request: Request,
@@ -1768,7 +1768,7 @@ async def get_supplier_compliance_issues(
 
 
 @router.patch('/supplier-compliance/issues/{issue_id}')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def update_supplier_compliance_issue(issue_id: str, request: Request):
   """保存人工列：confirmed（问题是否属实）、feedback（楼内反馈）。"""
   from service.supplier_compliance import store
@@ -1781,7 +1781,7 @@ async def update_supplier_compliance_issue(issue_id: str, request: Request):
 
 
 @router.get('/supplier-compliance/runs/{run_id}/export')
-@require_permission('ai:agent')
+@require_permission('ai:supplier_compliance')
 async def export_supplier_compliance(run_id: str, request: Request):
   """导出检查结果 Excel。"""
   from fastapi.responses import Response

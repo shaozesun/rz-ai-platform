@@ -216,6 +216,7 @@ PERM_LABELS = {
   'ai:doc_update': '合规检查 · 文档更新',
   'ai:infrared_quality': '合规检查 · 红外质量检测',
   'ai:drill_audit': '合规检查 · 应急演练审查',
+  'ai:supplier_compliance': '合规检查 · 供应商服务',
   'scheduled_task:manage': '定时任务管理',
   'system:admin': '系统管理',
 }
