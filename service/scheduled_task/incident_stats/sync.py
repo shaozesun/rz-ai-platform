@@ -244,8 +244,18 @@ async def match_pending(limit: int = 500) -> int:
     return await _match_pending(limit)
 
 
+async def match_window(start_s: int, end_s: int, limit: int = 2000) -> int:
+  """定向匹配某一窗口内的未匹配通报（存量重出用）。语义与 `match_pending` 逐字相同，
+  只是候选按 `create_time` 归窗，不靠全局队列排到它们。"""
+  async with _match_lock:
+    return await _match_rows(source.pending_reports(limit, start_s=start_s, end_s=end_s))
+
+
 async def _match_pending(limit: int) -> int:
-  rows = source.pending_reports(limit)
+  return await _match_rows(source.pending_reports(limit))
+
+
+async def _match_rows(rows: list[dict]) -> int:
   try:
     siblings = source.matched_siblings([
       (r.get('chat_id'), r.get('event_time')) for r in rows

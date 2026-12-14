@@ -178,7 +178,9 @@ async def lifespan(app: FastAPI):
   # Training is independently enabled, without activating all external-platform report presets.
   try:
     from service.scheduled_task.training_report import ensure_task as ensure_training_task
-    await ensure_training_task()
+    training_task = await ensure_training_task()
+    from service.scheduled_task.training_report import start_version_refresh
+    start_version_refresh(training_task)
     if settings.TRAINING_REPORT_ENABLED and not settings.SCHEDULED_TASKS_ENABLED:
       from service.scheduled_task.scheduler import start as scheduled_start
       await scheduled_start()
@@ -302,6 +304,8 @@ async def lifespan(app: FastAPI):
     except Exception:
       pass
   if settings.SCHEDULED_TASKS_ENABLED or settings.TRAINING_REPORT_ENABLED:
+    from service.scheduled_task.training_report import shutdown_version_refresh
+    await shutdown_version_refresh()
     try:
       from service.scheduled_task.scheduler import shutdown as scheduled_shutdown
       await scheduled_shutdown()

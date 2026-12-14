@@ -204,9 +204,6 @@ export default function AnalysisReportsPage() {
           <Button size="sm" variant="ghost" onClick={closeRun}>
             <ArrowLeft className="size-4" /> 返回目录
           </Button>
-          <Button size="sm" variant="outline" disabled={detail.loading} onClick={() => void openRun(detail.run)}>
-            <RefreshCw className="size-4" /> 刷新报告
-          </Button>
           {detail.run.artifact_urls?.some((u) => u.endsWith('/training-source.json')) && (
             <Button size="sm" variant="outline" onClick={() => void downloadSource(detail.run)}>
               下载原始数据

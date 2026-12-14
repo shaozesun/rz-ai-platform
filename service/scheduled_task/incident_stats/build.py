@@ -10,7 +10,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from config.settings import settings
-from service.scheduled_task.incident_stats import rules, source
+from service.scheduled_task.incident_stats import feishu, rules, source
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +45,14 @@ def _report_field(text: str, names: tuple[str, ...]) -> str:
   """从报文正文里取【字段】后面的那一行。
 
   卡片式通报把冒号写在括号内（`【事件概述：】 : 值`），标签后也可能再跟一个冒号。
+  现场还有 `【 影响范围 】` 这种**括号内带空格**的写法（单行多字段报文，如巡检发现
+  的 A7 通报），标签两侧空格要容忍；取值截到下一个 `【`，否则同一行里后面的字段会
+  被一并串进来。
   """
   text = _plain_text(text)
   for name in names:
-    match = re.search(rf'【{name}\s*[:：]?\s*】\s*[:：]?\s*([^\n]+)', text)
+    match = re.search(
+      rf'【\s*{re.escape(name)}\s*[:：]?\s*】\s*[:：]?\s*([^【\n]+)', text)
     if match:
       return match.group(1).strip()
   return ''
@@ -221,23 +225,72 @@ def _latest_progress(text: str) -> str:
   return _final_result(text) or _numbered_progress(text) or _legacy_progress(text)
 
 
+def _event_key(report: dict) -> tuple[str, int] | None:
+  """报文的「事件身份」= (园区, 发生时间)：发生时间都解析出来且同园区、**精确同秒**
+  才算同一次发生（与匹配口径同源）；缺任一项返回 None（走旧的 ±900s 吸附）。
+  """
+  cluster = (report.get('cluster') or '').strip()
+  event_ts = report.get('event_time')
+  if not cluster or not event_ts:
+    return None
+  try:
+    return cluster, int(event_ts)
+  except (TypeError, ValueError):
+    return None
+
+
 def _group_reports(reports: list[dict]) -> list[dict]:
-  """按 event_log_id 分组；未匹配的通报用「首报为锚 + 速报就近吸附」分组。"""
-  groups: list[dict] = []
+  """按事件分组，让同一事件的速报/多条通报稳定并成一行。
+
+  三条路径：
+  1. **已匹配**报文按 `event_log_id` 分组（不同告警绝不互并）。
+  2. **未匹配但解析出发生时间**的报文按「园区 + 发生时间精确同秒」归并（精确同秒＝
+     同一次发生，同匹配口径）；若该秒上恰好只有**一个**已匹配组，直接并入它（补齐
+     速报/首报时间、消除重复行）——多个已匹配组表示同秒有多起事件，不猜、各留各的。
+  3. **发生时间缺失**的报文仍走「首报为锚 + 速报 ±900s 就近吸附」。
+  """
   matched: dict[str, dict] = {}
   unmatched: list[dict] = []
   for report in reports:
     event_log_id = report.get('event_log_id')
     if event_log_id:
-      group = matched.setdefault(event_log_id, {'reports': []})
-      group['reports'].append(report)
+      matched.setdefault(event_log_id, {'reports': []})['reports'].append(report)
     else:
       unmatched.append(report)
 
-  # 先立「首报」锚点再吸附速报 —— 速报时间总是早于首报，按纯时间升序会让速报
-  # 先于锚点被处理，900s 吸附永远命中不到（首报排前、组内再按时间升序）
-  unmatched.sort(key=lambda r: (r.get('kind') != 'first', r.get('create_time') or 0))
+  groups: list[dict] = list(matched.values())
+
+  # 已匹配组按事件身份建索引（一组取首个能解析的身份即可），供未匹配报文并入。
+  matched_by_key: dict[tuple[str, int], list[dict]] = {}
+  for group in matched.values():
+    for report in group['reports']:
+      key = _event_key(report)
+      if key:
+        matched_by_key.setdefault(key, []).append(group)
+        break
+
+  undated: list[dict] = []
+  buckets: dict[tuple[str, int], dict] = {}
   for report in unmatched:
+    key = _event_key(report)
+    if key is None:
+      undated.append(report)
+      continue
+    owners = matched_by_key.get(key, [])
+    if len(owners) == 1:
+      # 该秒只对应一条告警 → 未匹配的速报/通报并进去（速报时间空、拆行都由此修复）
+      owners[0]['reports'].append(report)
+      continue
+    group = buckets.get(key)
+    if group is None:
+      group = {'reports': []}
+      buckets[key] = group
+      groups.append(group)
+    group['reports'].append(report)
+
+  # 发生时间缺失的：先立「首报」锚再吸附速报（速报早于首报，按纯时间升序吸附不到）
+  undated.sort(key=lambda r: (r.get('kind') != 'first', r.get('create_time') or 0))
+  for report in undated:
     if report.get('kind') == 'first':
       groups.append({'reports': [report]})
       continue
@@ -253,7 +306,6 @@ def _group_reports(reports: list[dict]) -> list[dict]:
       best[1]['reports'].append(report)
     else:
       groups.append({'reports': [report]})
-  groups.extend(matched.values())
   return groups
 
 
@@ -325,6 +377,15 @@ def _compose(group: dict, alarm: dict | None, buildings: dict, index: int,
   progress_text = '\n'.join(
     r.get('text') or '' for r in sorted(reports, key=lambda r: r.get('create_time') or 0))
 
+  # 匹配不到告警时，用 eWatch 报文自身字段回填（eWatch 是独立系统，同一秒没有 DCIM 告警属正常，
+  # 但报文里有 对象/机房/监控项 —— 不解析的话整行只剩时间，全是空白）。
+  ewatch: dict = {}
+  if not alarm:
+    for r in sorted(reports, key=lambda r: r.get('create_time') or 0, reverse=True):
+      ewatch = feishu.parse_ewatch(r.get('text') or '')
+      if ewatch:
+        break
+
   if alarm:
     cluster = alarm.get('cluster')
     key = (cluster, alarm.get('space_guid'))
@@ -332,8 +393,9 @@ def _compose(group: dict, alarm: dict | None, buildings: dict, index: int,
     place = ((spaces or {}).get(key) or '').strip() \
         or rules.place(cluster, buildings.get(key, ''))
   else:
-    place = _report_field_latest(reports, ('地点', '影响范围', '事件位置')) or rules.park_of(
-      (latest_first or latest_sos or {}).get('cluster'))[0]
+    place = _report_field_latest(reports, ('地点', '影响范围', '事件位置')) \
+        or ewatch.get('机房') \
+        or rules.park_of((latest_first or latest_sos or {}).get('cluster'))[0]
 
   # 事件名称 = 地点 + 设备 + 测点 + 告警名称（对齐值守台账的写法）；
   # 无告警时退回报文自身的【事件概述】
@@ -342,7 +404,8 @@ def _compose(group: dict, alarm: dict | None, buildings: dict, index: int,
     parts = [place, alarm.get('device_name'), alarm.get('point_name'), alarm_name]
     name = ' - '.join(p.strip() for p in parts if p and p.strip())
   else:
-    name = _report_field_latest(reports, ('事件概述', '事件名称', '事件类型'))
+    name = _report_field_latest(reports, ('事件概述', '事件名称', '事件类型')) \
+        or ewatch.get('对象') or ''
 
   order_no = alarm.get('order_no') if alarm else None
   # 值守在卡片里手写的进展优先（扫全组报文：事件结束的处理结果 > 编号最大的进展块）；
@@ -373,7 +436,7 @@ def _compose(group: dict, alarm: dict | None, buildings: dict, index: int,
     '事件等级': '',
     # 匹配到告警时事件类型就是告警名称；无告警用报文【事件类型】/ 规则分类兜底
     '事件类型': alarm_name or _report_field_latest(reports, ('事件类型',))
-                or rules.event_type(event_name),
+                or rules.event_type(ewatch.get('监控项') or event_name),
     '事件名称': event_name,
     '专业': '',
     '事件原因': (alarm.get('process') or '').strip() if alarm else '',

@@ -131,6 +131,17 @@ async def ensure_system_task(
   return ScheduledTask(**{**existing, **updates})
 
 
+async def get_system_task(preset_key: str) -> Optional[ScheduledTask]:
+  """按预设 key 取系统任务（`created_by='system'`）；不存在返回 None。
+
+  供存量重出等运维入口拿到预设任务对象（`task_id`/`template_id`）后走
+  `run_incident_task(task, window=…)`。
+  """
+  doc = await mongodb_manager.db[TASKS_COLLECTION].find_one(
+    {'template_id': preset_key, 'created_by': SYSTEM_USER_ID})
+  return ScheduledTask(**doc) if doc else None
+
+
 async def disable_stale_system_tasks(valid_keys: list[str], *,
                                      prefix: str = '',
                                      exclude_prefixes: tuple[str, ...] = ()) -> list[str]:

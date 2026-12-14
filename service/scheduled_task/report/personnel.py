@@ -7,6 +7,7 @@
 - 1 日若是周一，月报不和周报同时打上游，顺延到周二同一时刻。
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -32,6 +33,12 @@ from service.scheduled_task.report_templates import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 只盖人员报告的表：列等宽、文字居中。工单报告仍用 report_style.RZ_CSS。
+_TABLE_CSS = '''
+table { table-layout: fixed; }
+th, td { text-align: center; vertical-align: middle; }
+'''
 
 _ARTIFACT_PREFIX = '/api/v1/chat/agent/artifacts/'
 _CERT_SPLIT = re.compile(r'[、,，;；/|]+')
@@ -709,6 +716,36 @@ async def _defer_task(task, when: datetime) -> None:
   )
 
 
+# 整园取数（部门列表、人员列表）偶发登录失效。隔几秒再试，等旁边的报告把 token 写好。
+# 单人档案失败仍在 _fetch_park 里跳过，不进这里。
+_PARK_RETRY_DELAYS = (5, 15)
+
+
+def _park_retryable(exc: Exception) -> bool:
+  """平台短暂失败才重试。公司解析不到、园区不在清单里不重试。"""
+  import httpx
+  from service.query.mgmt.http import MgmtError
+
+  if isinstance(exc, (MgmtError, httpx.TransportError)):
+    return True
+  return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+
+
+async def _call_with_retry(what: str, fetch, *, delays: tuple[int, ...] = _PARK_RETRY_DELAYS,
+                           sleep=asyncio.sleep):
+  for attempt in range(len(delays) + 1):
+    try:
+      return await fetch()
+    except Exception as exc:
+      if attempt >= len(delays) or not _park_retryable(exc):
+        raise
+      delay = delays[attempt]
+      logger.warning('%s 失败（%s: %s），%ds 后重试（第 %d/%d 次）',
+                     what, type(exc).__name__, str(exc)[:200], delay,
+                     attempt + 1, len(delays))
+      await sleep(delay)
+
+
 async def _internal_company_id(kingdee: str, user_id: str | None) -> str:
   from service.query.mgmt.client import _internal_company_id as _resolve
   return await _resolve(user_id, kingdee)
@@ -802,8 +839,10 @@ async def run_personnel_task(task, now=None) -> None:
     rows: list[dict] = []
     failed = 0
     for item in scopes:
-      part, part_failed = await _fetch_park(
-        item['slug'], item['name'], item['kingdee'], user_id, today)
+      part, part_failed = await _call_with_retry(
+        f'人员报告取数 {item["name"]}',
+        lambda item=item: _fetch_park(
+          item['slug'], item['name'], item['kingdee'], user_id, today))
       rows.extend(part)
       failed += part_failed
     rows = dedupe_people(rows)
@@ -825,7 +864,7 @@ async def run_personnel_task(task, now=None) -> None:
         failed_profiles=failed, with_park=(park == 'nationwide'))
       (ds_dir / 'report.html').write_text(html, encoding='utf-8')
       pdf_name = f'personnel-{period_key}.pdf'
-      pdf_path = await render_pdf(ds_dir, pdf_name)
+      pdf_path = await render_pdf(ds_dir, pdf_name, css_extra=_TABLE_CSS)
       if not pdf_path.is_file():
         raise RuntimeError(f'PDF 未落盘：{pdf_name}')
       save_snapshot(snapshot_path(key), rows)

@@ -77,29 +77,35 @@ def _collect_rows(chats: dict[str, str], start_s: int, end_s: int,
   return _merge_rows(parts), failed
 
 
-def _shift_window() -> tuple[int, int, str, str, str]:
+def _shift_window(now=None) -> tuple[int, int, str, str, str]:
   """最近一个**已结束**的班次：`(start_s, end_s, period_key, period_label, window_desc)`。
 
   直接复用 `compliance.checks.shift_window()`：两个功能同属值守视角，期号必须对得上
-  （`2026-10-27-n` / `-d`），否则页面上两张卡说的不是同一班次。
+  （`2026-10-27-n` / `-d`），否则页面上两张卡说的不是同一班次。`now` 透传给它，
+  存量重出时可用过去某时刻解析出目标班次。
   """
   from service.scheduled_task.compliance import checks
 
-  w = checks.shift_window()
+  w = checks.shift_window(now)
   start = w['start'].strftime('%Y-%m-%d %H:%M')
   end = w['end'].strftime('%Y-%m-%d %H:%M')
   return w['start_s'], w['end_s'], w['key'], w['label'], f'{start} ~ {end}'
 
 
-async def run_incident_task(task) -> None:
-  """跑一期事件统计表。**不抛异常**（全部落库），成败由运行记录与通知体现。"""
+async def run_incident_task(task, *, window=None) -> None:
+  """跑一期事件统计表。**不抛异常**（全部落库），成败由运行记录与通知体现。
+
+  `window`（可选，`_shift_window()` 同形五元组）用于**存量重出**某指定班次：给了就
+  用它算窗口，并改成定向匹配该窗口的报文（`sync.match_window`），不靠全局队列排到它们。
+  """
   run_id = uuid.uuid4().hex
   thread_id = f'rz-agent-sched-{task.task_id}-{run_id}'
   parsed = presets.parse_key(getattr(task, 'template_id', '') or '')
   park, period = parsed or ('', presets.PERIOD)
 
   if period == presets.SHIFT_PERIOD:
-    start_s, end_s, period_key, period_label, window_desc = _shift_window()
+    start_s, end_s, period_key, period_label, window_desc = (
+      window if window is not None else _shift_window())
     start_d = datetime.fromtimestamp(start_s, _TZ).date()
     end_d = datetime.fromtimestamp(end_s, _TZ).date()
   else:
@@ -125,8 +131,12 @@ async def run_incident_task(task) -> None:
         )
       except Exception as e:
         logger.warning('事件统计表出表前回捞卡片进展失败（按现有正文出表）: %s', e)
-    # Kafka 可能晚于群消息落库：出表前补一次匹配，只补 event_log_id 为空的行
-    await sync.match_pending()
+    # Kafka 可能晚于群消息落库：出表前补一次匹配，只补 event_log_id 为空的行。
+    # 存量重出（传了 window）时只定向匹配该窗口，不碰全局队列。
+    if window is not None:
+      await sync.match_window(start_s, end_s)
+    else:
+      await sync.match_pending()
     # 只统计**配置的群**：同园区还有测试群/自检合成数据，按 cluster 过滤挡不住。
     # 不再退回「按园区前缀全量扫描」：那会把测试群与 TEST-SYNTH 合成行混进表。
     try:

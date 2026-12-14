@@ -65,9 +65,12 @@ _ALIASES = {
   '变更名称': 'title',
   '变更等级': 'level', '等级': 'level',
   '变更影响范围': 'scope', '变更范围': 'scope', '影响范围': 'scope', '影响': 'scope',
-  # 负责人性质标签优先；值班工程师只作兜底（口径：负责人优先、值班兜底）
-  '现场负责人': 'contact', '现场联系人': 'contact', '人员': 'contact',
-  '相关负责人': 'contact', '变更负责人': 'contact',
+  # 负责人三档（出口只取命中最高的一档、不合并）：① 变更操作人 = 真正执行变更的人，最高优先；
+  # ② 负责人性质标签作兜底；③ 值班工程师/值班人员最后兜底。把「变更操作人」和「相关负责人/
+  # 现场联系人(值班)」并进同一列，会把值班名单也当成操作人（一张卡片 4~6 个名字的根因）。
+  '变更操作人': 'contact', '操作人': 'contact',
+  '现场负责人': 'contact_owner', '变更负责人': 'contact_owner',
+  '相关负责人': 'contact_owner', '现场联系人': 'contact_owner', '人员': 'contact_owner',
   '值班工程师': 'contact_fallback', '值班人员': 'contact_fallback',
   '计划开始时间': 'pstart', '预计开始时间': 'pstart',
   '计划结束时间': 'pend', '预计完成时间': 'pend', '预计结束时间': 'pend',
@@ -87,11 +90,11 @@ _ALIASES = {
 # 里把这两个标签改写为计划键，其余标签仍按 `_ALIASES`。
 _START_TIME_ALIASES = {'开始时间': 'pstart', '结束时间': 'pend'}
 
-# 已知噪声标签：不取值、也不并入上一条字段（否则会污染「现场负责人」）
+# 已知噪声标签：不取值、也不并入上一条字段（否则会污染「变更操作人」）
 _IGNORED_LABELS = frozenset({'发送范围'})
 
-# 需要累加而非首见即定的字段键：负责人分「负责人 / 值班兜底」两档，各自可来自多个标签
-_ACCUMULATE_KEYS = frozenset({'contact', 'contact_fallback'})
+# 需要累加而非首见即定的字段键：变更操作人 / 负责人性质 / 值班兜底三档，各自可来自多个标签
+_ACCUMULATE_KEYS = frozenset({'contact', 'contact_owner', 'contact_fallback'})
 
 # 解析全部变更报文形态：廊坊式 `lf`（`【变更开始-通知】` + 标签：值）、方括号式 `bracket`
 # （佛山/重庆 `【变更开始-<标题>】` + 【标签】值）、平湖编号列表 `ph`（`【…维护通告】开启`，
@@ -103,7 +106,7 @@ _ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph', 'card', 'repair', 'part'})
 
 # 未登记标签里命中这些词才值得交给模型兜底；否则仍按续行处理
 # （`5F-3#电力室:` 这类影响范围的续行没有语义提示词，不能被当成缺失字段）。
-_HINT_RE = re.compile(r'时间|描述|负责人|联系人|地点|位置|内容|等级|范围|工单|单号|标题|'
+_HINT_RE = re.compile(r'时间|描述|负责人|联系人|操作人|地点|位置|内容|等级|范围|工单|单号|标题|'
                       r'原因|进展|进度|告警|人员')
 
 # 负责人字段清洗：先合并「秦   昊」这类大字间距，再按分隔符切，剥掉前缀标签与电话/工号。
@@ -114,7 +117,7 @@ _CJK_GAP = re.compile(r'(?<=[\u4e00-\u9fa5])[\s\u00a0]{2,}(?=[\u4e00-\u9fa5])')
 # 把「张坤.王泽涵.朱涵涛」粘成一个 8 字假姓名。`·`（少数民族名中的圆点）绝不能进这里。
 _NAME_SEP = re.compile(r'[、，,；;|/\\\s：:（）()【】\[\].+&~～＆＋。]+')
 _LABEL_PREFIX = re.compile(
-  r'^(?:现场负责人|变更负责人|相关负责人|值班工程师|现场联系人|联系方式|'
+  r'^(?:变更操作人|操作人|现场负责人|变更负责人|相关负责人|值班工程师|现场联系人|联系方式|'
   r'负责人|联系人|工程师|电话|手机|值班|人员|姓名)+')
 # 普通姓名 2~4 汉字；带「·」的少数民族姓名可更长（各段 2~6）。
 # 上限收紧：像「张坤王泽涵朱涵涛」这种粘连体超过 4 字直接判非法 → 交给模型兜底，不再当假姓名。
@@ -126,6 +129,14 @@ _NAME_ETHNIC = re.compile(r'^[\u4e00-\u9fa5]{2,6}·[\u4e00-\u9fa5]{2,6}$')
 # 照常保留。「科」刻意排除——「李科」「张科」是常见真实姓名，与「运维科」这类部门无法
 # 靠字形可靠区分，宁可不判，避免误杀真实姓名。
 _ORG_SUFFIX = re.compile(r'(?:部|处|室|组|班|队|站|库|厂|所|办|中心|公司|园区|集团)$')
+# 值侧剥掉标签前缀后仍残留字段名片段（`值班室电话`→`室电话`、`工号电话`→`电话`）：
+# 含这些词的候选一律不是姓名。只收强非人名信号，避免误杀真实姓名。
+# 角色子标签词（执行人/监督人/监护人/配合人/协助人）不是姓名：报文常写
+# `变更操作人：执行人：付明振、监督人：欧阳瑞宏`，执行人和监督人**都计入变更操作人**
+# （用户口径 2026-12-09），但角色词本身要被剔除，否则「执行人」「监督人」会被当 3 字姓名入列。
+_NON_NAME = re.compile(
+  r'电话|手机|工号|号码|邮箱|地址|人员|值班|班长|班组|负责人|联系人|工程师|姓名|'
+  r'执行人|监督人|监护人|配合人|协助人')
 _DIGIT_PUNCT = re.compile(r'[\d\-—+_.]+')
 
 _DT_CN = re.compile(
@@ -210,7 +221,7 @@ def _classify_line(line: str, is_start: bool = False) -> tuple[str, str, str]:
   `('skip', '', '')`。
 
   `unknown` = 未登记但带语义提示词的标签（如 `变更完成描述`）→ 交给模型兜底，
-  **不并入上一条字段**（原先会污染「现场负责人」）。
+  **不并入上一条字段**（原先会污染「变更操作人」）。
   """
   m = _BRACKET_FIELD.match(line)
   if m:
@@ -250,8 +261,8 @@ def _classify_line(line: str, is_start: bool = False) -> tuple[str, str, str]:
 def _extract_fields(norm: str, is_start: bool = False) -> tuple[dict[str, str], list[str]]:
   """逐行取 `标签：值`，无标签非空行作为上一条值的续行（首见标签优先）。
 
-  负责人两类键（`contact` / `contact_fallback`）**累加**而非首见即定：现场常把
-  值班电话、值班工程师、变更负责人堆在多个标签里，先出现的可能是电话串。
+  负责人三档键（`contact` / `contact_owner` / `contact_fallback`）**累加**而非首见即定：
+  现场常把值班电话、值班工程师、变更负责人堆在多个标签里，先出现的可能是电话串。
   返回 `(fields, unknown_labels)`；未知语义标签只记名字，值交给模型兜底。
   """
   fields: dict[str, str] = {}
@@ -304,6 +315,23 @@ def _merge_name_gaps(text: str) -> str:
   return ''.join(out)
 
 
+# 负责人/负责人性质标签里常夹着值班块（`现场联系人：值班电话… 值班工程师：张羽俊…`）：
+# 从第一个「值班(电话/工程师/人员/二线/一线/室/班组/联系)」起到**行尾**剥掉，避免把值班
+# 名单并进负责人列（值班工程师另有 `contact_fallback` 档做最后兜底）。
+_DUTY_BLOCK = re.compile(r'值班(?:电话|工程师|人员|二线|一线|室|班组|联系)')
+
+
+def _strip_duty(text: str) -> str:
+  """逐行剥掉从第一个值班块起到行尾的部分（保留值班块之前的负责人姓名）。"""
+  if not text:
+    return ''
+  kept: list[str] = []
+  for line in text.split('\n'):
+    m = _DUTY_BLOCK.search(line)
+    kept.append(line[:m.start()] if m else line)
+  return '\n'.join(kept)
+
+
 def contact_names(value: str) -> list[str]:
   """负责人字段 → 姓名列表（去重）。剥号码/工号/标签前缀，认不出就返回 []。
 
@@ -330,6 +358,8 @@ def contact_names(value: str) -> list[str]:
         cand = _LABEL_PREFIX.sub('', tok)          # 值侧：允许剥粘连标签前缀
         cand = _DIGIT_PUNCT.sub('', cand).strip()
       if not cand:
+        continue
+      if _NON_NAME.search(cand):
         continue
       if len(cand) >= 3 and _ORG_SUFFIX.search(cand):
         continue
@@ -436,9 +466,11 @@ def parse_message(text: str, create_time: int, park: str = '', sender: str = '')
   if status == '进行中' and '取消' in norm[:200]:
     status = '已取消'
 
-  # 现场负责人 = 负责人性质标签优先，值班工程师兜底；只保留姓名（电话/工号剥掉）
-  contact = contact_names(fields.get('contact', '')) or \
-            contact_names(fields.get('contact_fallback', ''))
+  # 变更操作人 = 三档按优先级**只取一档**（or 短路，不合并）：变更操作人 > 负责人性质（剥值班块）
+  # > 值班兜底；只保留姓名（电话/工号剥掉）。命中高档即止，低档不再并进来。
+  contact = (contact_names(_strip_duty(fields.get('contact', '')))
+             or contact_names(_strip_duty(fields.get('contact_owner', '')))
+             or contact_names(fields.get('contact_fallback', '')))
 
   dc = _dc_of(ticket_no, fields.get('dc', ''))
   if not dc and fmt == 'part':

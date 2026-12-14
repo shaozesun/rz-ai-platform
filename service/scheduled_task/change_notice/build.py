@@ -18,7 +18,7 @@ _TZ = ZoneInfo('Asia/Shanghai')
 COLUMNS = (
   '园区', '数据中心', '变更类型', '维护事项', '执行状态',
   '计划开始', '计划结束', '实际开始', '实际结束',
-  '工单号', '变更等级', '现场负责人', '现场负责人等级', '消息时间',
+  '工单号', '变更等级', '变更操作人', '变更操作人等级', '消息时间',
 )
 
 TYPE_ORDER = ('临时新增紧急变更', '高风险变更', '中风险变更', '低风险变更', '未标注')
@@ -26,18 +26,18 @@ STATUS_ORDER = ('已完成', '进行中', '已取消')
 MATCH_ORDER = ('符合', '不符合', '无法判定')
 # 页面专用隐藏行键：不写进 COLUMNS，对话 markdown / xlsx 仍 14 列
 MATCH_KEY = '__match'
-# 页面展示 / 页面导出用的可见列名（紧跟现场负责人等级）
+# 页面展示 / 页面导出用的可见列名（紧跟变更操作人等级）
 MATCH_COLUMN = '等级匹配'
-# 现场负责人是否多人作业（≥2 人才合规）；空值写「未注明」而非无法判定。紧跟等级匹配。
+# 变更操作人是否多人作业（≥2 人才合规）；空值写「未注明」而非无法判定。紧跟等级匹配。
 MULTI_COLUMN = '多人作业'
-PAGE_COLUMNS = (*COLUMNS[:COLUMNS.index('现场负责人等级') + 1], MATCH_COLUMN,
-                MULTI_COLUMN, *COLUMNS[COLUMNS.index('现场负责人等级') + 1:])
+PAGE_COLUMNS = (*COLUMNS[:COLUMNS.index('变更操作人等级') + 1], MATCH_COLUMN,
+                MULTI_COLUMN, *COLUMNS[COLUMNS.index('变更操作人等级') + 1:])
 # 分组表（图片 + 11:00/19:00 推送的分组 xlsx）专用列：去消息时间/实际起止/工单号，
 # 计划时间缺失回落实际，末两列等级匹配、多人作业。数据中心列另在首列，不计入这里。
 GROUPED_COLUMNS = ('变更类型', '维护事项', '执行状态', '计划开始', '计划结束',
-                   '变更等级', '现场负责人', '现场负责人等级', MATCH_COLUMN, MULTI_COLUMN)
+                   '变更等级', '变更操作人', '变更操作人等级', MATCH_COLUMN, MULTI_COLUMN)
 _STATUS_RANK = {'已完成': 3, '已取消': 2, '进行中': 1}
-# 变更类型 → 现场负责人最低职级（中/高/紧急均要求中级；未标注无依据不判定）
+# 变更类型 → 变更操作人最低职级（中/高/紧急均要求中级；未标注无依据不判定）
 _REQUIRED_RANK = {'低风险变更': 1, '中风险变更': 2,
                   '高风险变更': 2, '临时新增紧急变更': 2}
 _LEVEL_RANK = {'初级': 1, '中级': 2, '高级': 3}
@@ -155,7 +155,7 @@ def _fmt_time(value, with_seconds: bool = False) -> str:
 
 
 def match_of(type_: str, contact_level: str) -> str:
-  """变更等级 vs 现场负责人等级是否匹配（取最高职级；无等级/无档案不判定）。"""
+  """变更等级 vs 变更操作人等级是否匹配（取最高职级；无等级/无档案不判定）。"""
   required = _REQUIRED_RANK.get(type_ or '')
   if not required:
     return '无法判定'
@@ -169,7 +169,7 @@ def match_of(type_: str, contact_level: str) -> str:
 
 
 def multi_of(contact: str) -> str:
-  """现场负责人是否多人作业（≥2 名去重后的姓名算合规）。空值写「未注明」。"""
+  """变更操作人是否多人作业（≥2 名去重后的姓名算合规）。空值写「未注明」。"""
   names = {n.strip() for n in (contact or '').split('、') if n.strip()}
   if not names:
     return '未注明'
@@ -191,14 +191,14 @@ def to_rows(events: list[dict], *, with_match: bool = False) -> list[dict]:
       '实际结束': _fmt_time(ev.get('actual_end')),
       '工单号': ev.get('ticket_no', ''),
       '变更等级': ev.get('level_raw', ''),
-      '现场负责人': ev.get('contact', ''),
-      '现场负责人等级': ev.get('contact_level', ''),
+      '变更操作人': ev.get('contact', ''),
+      '变更操作人等级': ev.get('contact_level', ''),
       '消息时间': _fmt_time(
         datetime.fromtimestamp(int(ev.get('msg_time', 0) or 0), _TZ), with_seconds=True),
     }
     if with_match:
-      row[MATCH_KEY] = match_of(row['变更类型'], row['现场负责人等级'])
-      row[MULTI_COLUMN] = multi_of(row['现场负责人'])
+      row[MATCH_KEY] = match_of(row['变更类型'], row['变更操作人等级'])
+      row[MULTI_COLUMN] = multi_of(row['变更操作人'])
     rows.append(row)
   return rows
 
@@ -214,8 +214,8 @@ def group_view(row: dict) -> dict:
   planned_start = row.get('计划开始') or row.get('实际开始') or ''
   planned_end = row.get('计划结束') or row.get('实际结束') or ''
   match = (row.get(MATCH_COLUMN) or row.get(MATCH_KEY)
-           or match_of(row.get('变更类型', ''), row.get('现场负责人等级', '')))
-  multi = row.get(MULTI_COLUMN) or multi_of(row.get('现场负责人', ''))
+           or match_of(row.get('变更类型', ''), row.get('变更操作人等级', '')))
+  multi = row.get(MULTI_COLUMN) or multi_of(row.get('变更操作人', ''))
   values = {
     '变更类型': row.get('变更类型', ''),
     '维护事项': row.get('维护事项', ''),
@@ -223,8 +223,8 @@ def group_view(row: dict) -> dict:
     '计划开始': planned_start,
     '计划结束': planned_end,
     '变更等级': row.get('变更等级', ''),
-    '现场负责人': row.get('现场负责人', ''),
-    '现场负责人等级': row.get('现场负责人等级', ''),
+    '变更操作人': row.get('变更操作人', ''),
+    '变更操作人等级': row.get('变更操作人等级', ''),
     MATCH_COLUMN: match,
     MULTI_COLUMN: multi,
   }

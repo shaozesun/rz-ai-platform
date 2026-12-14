@@ -7,6 +7,7 @@
 import asyncio
 import mimetypes
 import re
+from datetime import date, datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -92,9 +93,20 @@ async def _preset_tasks(*, include_disabled: bool = True) -> dict[str, dict]:
     query['enabled'] = True
   cursor = mongodb_manager.db[TASKS_COLLECTION].find(query)
   out: dict[str, dict] = {}
+  best: dict[str, tuple[int, object]] = {}
   async for d in cursor:
-    if report_tpl.is_preset_key(d.get('template_id', '')):
-      out[d['template_id']] = d
+    key = d.get('template_id', '')
+    if not report_tpl.is_preset_key(key):
+      continue
+    # 同一 key 多文档（历史 4-worker 并发 ensure 竞态遗留）时**确定性**选一条：
+    # 启用优先、再 `_id` 升序取最早。与调度器口径一致——`get_due_tasks()` 只跑 enabled，
+    # `disable_duplicate_system_tasks()`/`enable_system_tasks()` 也都保留「最早启用」那条。
+    # 旧的「无排序 find + 后写覆盖」会取到不确定的那条（有时是停用副本），按它的 task_id
+    # 过滤 run 就看不到调度器实际跑出来的报告（2026-12 W50 全国/佛山/惠州/重庆故障周报即此因）。
+    rank = (0 if d.get('enabled') else 1, d.get('_id'))
+    if key not in best or rank < best[key]:
+      best[key] = rank
+      out[key] = d
   return out
 
 
@@ -439,6 +451,13 @@ def _cell(value):
   """xlsx 单元格 → JSON 安全值（openpyxl 可能回 datetime/Decimal）。"""
   if value is None or isinstance(value, (str, int, float, bool)):
     return value
+  if isinstance(value, datetime):
+    # 日期列存 date、openpyxl 读回 datetime(…,0,0,0)；纯午夜只给日期，避免 「2026-12-09 00:00:00」
+    if (value.hour, value.minute, value.second, value.microsecond) == (0, 0, 0, 0):
+      return value.strftime('%Y-%m-%d')
+    return value.strftime('%Y-%m-%d %H:%M:%S')
+  if isinstance(value, date):
+    return value.isoformat()
   return str(value)
 
 
@@ -605,30 +624,76 @@ async def _incident_run_or_404(run_id: str):
   return run, task
 
 
+def _period_sort_key(period_key: str) -> float:
+  """期号 → 「该班次/周期开始」的时间戳，用于按**真实时间顺序**排序。
+
+  不能用 `triggered_at` 排：补跑/重出旧班次会生成新的 `triggered_at`，旧期会浮到最前
+  冒充「最近一期」；也不能直接比字符串：班次 `-d`/`-n` 与周报 `W` 的字典序都不等于时间序
+  （`-d`>`-n`，但同日白班在夜班之前）。故按各班次**窗口开始**排：
+  班次 `YYYY-MM-DD-d` → 当天 08:30、`-n` → 当天 17:30（夜班归属开始日，复用
+  `checks.shift_window_for`）；周报 `YYYY-Www` → 该 ISO 周周一 00:00。解析不出回 0（排最后）。
+  """
+  from service.scheduled_task.compliance import checks
+  raw = period_key or ''
+  m = re.match(r'^(\d{4})-(\d{2})-(\d{2})-([dn])$', raw)
+  if m:
+    try:
+      day = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+      return 0.0
+    return float(checks.shift_window_for('day' if m.group(4) == 'd' else 'night', day)['start_s'])
+  m = re.match(r'^(\d{4})-W(\d{2})$', raw)
+  if m:
+    try:
+      monday = date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError:
+      return 0.0
+    return datetime(monday.year, monday.month, monday.day).timestamp()
+  return 0.0
+
+
 @router.get('/incidents')
 @require_permission('ai:incident_stats')
 async def list_incident_periods(
   request: Request,
   periods: int = Query(4, ge=1, le=52),
   period: str = Query('shift', pattern='^(shift|weekly)$'),
+  start: str = Query('', pattern=_DAY_RE, description='YYYY-MM-DD，按期号日期下限'),
+  end: str = Query('', pattern=_DAY_RE, description='YYYY-MM-DD，按期号日期上限（含当天）'),
+  cadence: str = Query('', description='day / night（按期号后缀 -d/-n 过滤）'),
 ):
   """最近 N 个周期的产出，每期含运行状态与事件条数。
 
   **一期一条 all run（全部园区合并成一张表）**；历史期仍是旧的「一园区一条 run」，
   两种 run 同时存在时由 `_pick_incident_runs` 二选一，**绝不累加**（同一批行会算两次）。
-  **排序按 `triggered_at` 而不是 `period_key`**：班次期号 `2026-10-27-n` / `-d` 同一天里
-  `-n` 字典序在后，但它其实属于「从昨天傍晚开始的夜班」；周报 `2026-W43` 的 `W` 又大于
-  班次的数字结尾。期号排序会把顺序打乱，只有实际触发时间能表达「哪一期更新」。
+  **排序按「班次/周期开始时间」而不是 `triggered_at`**（见 `_period_sort_key`）：补跑或重出
+  旧班次会产生新的 `triggered_at`，用它排会让旧期浮到最前冒充「最近一期」；按班次窗口开始排
+  才能让第 1 条永远是真正最近的班次，补跑的旧期留在其本来的日期位置。
+
+  **日期区间 / 班次筛选**（`start`/`end`/`cadence`）：给了就返回区间内**全部**期次（不限 `periods`），
+  否则维持原「最近 `periods` 期」行为。
   """
   from service.scheduled_task.incident_stats import presets as incident_presets
   from service.scheduled_task.report_templates import PARKS
+
+  try:
+    period_from, period_to_excl = _period_bounds(start, end)
+  except ValueError:
+    raise HTTPException(status_code=400, detail='日期格式不合法，应为 YYYY-MM-DD')
+  if period_from and period_to_excl and period_from >= period_to_excl:
+    return {'ok': True, 'data': {'periods': []}}
+  has_filter = bool(period_from or period_to_excl or cadence)
 
   tasks = await _fetch_incident_tasks()
   task_ids = [t['task_id'] for t in tasks.values() if t.get('task_id')]
   if not task_ids:
     return {'ok': True, 'data': {'periods': []}}
 
-  runs, _ = await tasks_repo.list_runs_for_tasks(task_ids, limit=1000, offset=0)
+  # 带筛选时返回区间内全部期次，故放宽 limit；无筛选时与原行为逐字一致。
+  runs, _ = await tasks_repo.list_runs_for_tasks(
+    task_ids, limit=(5000 if has_filter else 1000), offset=0,
+    period_from=period_from, period_to_excl=period_to_excl,
+  )
   key_of = {t['task_id']: k for k, t in tasks.items() if t.get('task_id')}
 
   by_period: dict[str, list] = {}
@@ -640,12 +705,18 @@ async def list_incident_periods(
       continue
     by_period.setdefault(r.period_key, []).append(r)
 
+  if cadence in ('day', 'night'):
+    suffix = '-d' if cadence == 'day' else '-n'
+    by_period = {k: v for k, v in by_period.items() if k.endswith(suffix)}
+
   park_order = {p['slug']: i for i, p in enumerate(PARKS)}
   park_name = {p['slug']: p['name'] for p in PARKS}
   park_name[incident_presets.ALL_PARKS] = '全部园区'
-  latest = {k: max(r.triggered_at for r in v) for k, v in by_period.items()}
+  keys = sorted(by_period, key=_period_sort_key, reverse=True)
+  if not has_filter:
+    keys = keys[:periods]
   out = []
-  for key in sorted(by_period, key=lambda k: latest[k], reverse=True)[:periods]:
+  for key in keys:
     parks, total, window, finished, failed = [], 0, '', 0, 0
     picked = _pick_incident_runs(by_period[key], key_of)
     for park, r in sorted(picked.items(),

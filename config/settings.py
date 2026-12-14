@@ -953,13 +953,20 @@ class Settings(BaseSettings):
   # 扫描件 PDF（无文本层）丢给 MinerU OCR 后再判类别；单份上限（秒），失败放过
   SUPPLIER_COMPLIANCE_OCR_TIMEOUT: float = 120.0
 
-  # ==================== 安防平台集成 ====================
-  # 占位注册：暂无接口文档，capabilities 为空元组，client.call 直接抛异常。
-  # 接口文档到位后按 mgmt 的接入模式（EndpointSpec 声明式映射）填实即可。
-  SECURITY_ENABLED: bool = False       # 安防平台开关，默认关闭
-  SECURITY_BASE_URL: str = ''          # 安防平台 API 基地址
-  SECURITY_API_TOKEN: str = ''         # 服务级访问 token
-  SECURITY_TIMEOUT: int = 30           # 调用超时（秒）
+  # ==================== 安防平台集成（海康 iSecure Center / Artemis OpenAPI） ====================
+  # 每个园区/地点是**独立实例**：各自独立的 base_url、app_key、app_secret（AK/SK 签名）。
+  # 平湖A1 与 平湖B1 不是同一套平台、不能共用一个 AK/SK。解析顺序：
+  #   SECURITY_INSTANCES（内联 JSON）→ SECURITY_INSTANCES_FILE（文件）→ 单套 BASE_URL/APP_KEY/APP_SECRET。
+  # 实例名 = 园区/地点标签，是 param_enums['instance'] 的取值；多实例未指定即报错列候选（不猜）。
+  SECURITY_ENABLED: bool = True      # 安防平台开关，默认关闭（开发完成后生产也保持关闭）
+  SECURITY_INSTANCES: str = ''         # JSON 数组：[{name,base_url,app_key,app_secret,timeout?,verify_tls?}]
+  SECURITY_INSTANCES_FILE: str = ''    # 可选：JSON 文件路径（园区多/含密钥时更易维护，可挂卷）
+  SECURITY_BASE_URL: str = ''          # 兼容单套：仅当上面两项都为空时，用它组一个「默认」实例
+  SECURITY_APP_KEY: str = ''
+  SECURITY_APP_SECRET: str = ''
+  SECURITY_API_TOKEN: str = ''         # legacy：原占位 token，当前未使用（保留避免破坏既有配置）
+  SECURITY_TIMEOUT: int = 15           # 单次调用超时（秒），实例内可覆盖
+  SECURITY_VERIFY_TLS: bool = False    # 海康多为自签证书，默认不校验（可在 .env 打开）
 
   # ==================== 联网能力（web 平台：检索 + 抓取） ====================
   # 只在 task_mode='research'（联网调研模式）或前端「联网搜索」开关下可用：web 平台列在

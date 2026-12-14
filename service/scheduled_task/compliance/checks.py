@@ -106,51 +106,60 @@ def _at(day: date, hm: tuple[int, int]) -> datetime:
   return datetime(day.year, day.month, day.day, hm[0], hm[1], tzinfo=_TZ)
 
 
-def shift_window_for(kind: str, end_day: date) -> dict:
-  """`night` = 前一日 17:30 ~ 当日 08:30；`day` = 当日 08:30 ~ 17:30。
+def shift_window_for(kind: str, day: date) -> dict:
+  """`night` = 当日 17:30 ~ 次日 08:30；`day` = 当日 08:30 ~ 17:30。
 
-  `end_day` 是**班次结束那一天**（期号里的日期）：夜班 10-27 → 10-26 17:30 ~ 10-27
-  08:30；白班 10-27 → 10-27 08:30 ~ 17:30。
+  `day` 是**班次开始那一天**（期号里的日期）：夜班 10-27 → 10-27 17:30 ~ 10-28
+  08:30；白班 10-27 → 10-27 08:30 ~ 17:30。夜班归属开始日，即排在当日白班之后。
   """
   if kind == 'night':
-    start = _at(end_day - timedelta(days=1), DAY_END)
-    end = _at(end_day, DAY_START)
+    start = _at(day, DAY_END)
+    end = _at(day + timedelta(days=1), DAY_START)
     suffix, name = 'n', '夜班'
   else:
-    start = _at(end_day, DAY_START)
-    end = _at(end_day, DAY_END)
+    start = _at(day, DAY_START)
+    end = _at(day, DAY_END)
     suffix, name = 'd', '白班'
   return {
     'start': start, 'end': end,
     'start_s': int(start.timestamp()), 'end_s': int(end.timestamp()),
-    'key': f'{end_day.isoformat()}-{suffix}',
-    'label': (f'{end_day.isoformat()} {name}'
+    'key': f'{day.isoformat()}-{suffix}',
+    'label': (f'{day.isoformat()} {name}'
               f'（{start.strftime("%m-%d %H:%M")} ~ {end.strftime("%m-%d %H:%M")}）'),
     'kind': kind,
   }
 
 
 def latest_end_day(kind: str, now: datetime | None = None) -> date:
-  """最近一个**已结束**的该类班次的结束日（CLI 缺省 `--date` 时用）。"""
+  """最近一个**已结束**的该类班次的**开始日**（CLI 缺省 `--date` 时用）。
+
+  返回值直接喂给 `shift_window_for` 的 `day`，故夜班给的是开始日而非结束日。
+  """
   now = now or datetime.now(_TZ)
   today = now.date()
-  boundary = _at(today, DAY_START if kind == 'night' else DAY_END)
-  return today if now >= boundary else today - timedelta(days=1)
+  if kind == 'night':
+    # 08:30 之后：刚结束的夜班是「昨日 17:30 ~ 今日 08:30」，开始日=昨日；
+    # 08:30 之前（仍在进行中的夜班里）：上一班是「前日 17:30 ~ 昨日 08:30」，开始日=前日。
+    if now >= _at(today, DAY_START):
+      return today - timedelta(days=1)
+    return today - timedelta(days=2)
+  return today if now >= _at(today, DAY_END) else today - timedelta(days=1)
 
 
 def shift_window(now: datetime | None = None) -> dict:
   """**最近一个已结束**的班次。
 
-  09:00（cron 早班）→ 夜班（昨日 17:30 ~ 今日 08:30）；18:00（cron 晚班）→ 当日白班
-  （08:30 ~ 17:30）。其它时刻手动触发同样取已结束的那一班（未结束的班次不查，
-  否则统计到一半的班次会把"还没到时间"当成不合规）。
+  09:00（cron 早班）→ 夜班（昨日 17:30 ~ 今日 08:30，期号=昨日 `-n`）；18:00（cron
+  晚班）→ 当日白班（08:30 ~ 17:30）。其它时刻手动触发同样取已结束的那一班（未结束的
+  班次不查，否则统计到一半的班次会把"还没到时间"当成不合规）。
   """
   now = now or datetime.now(_TZ)
   today = now.date()
   if now >= _at(today, DAY_END):
     return shift_window_for('day', today)
   if now >= _at(today, DAY_START):
-    return shift_window_for('night', today)
+    # 刚结束的夜班跨了「昨日 17:30 ~ 今日 08:30」，归属它的开始日（昨日）。
+    return shift_window_for('night', today - timedelta(days=1))
   return shift_window_for('day', today - timedelta(days=1))
 
 

@@ -255,7 +255,7 @@ def _quality(events: list[dict], cfg: compliance.Cfg | None) -> dict:
   matched = matches['符合'] + matches['不符合']
   fields = (
     ('计划开始', 'planned_start'), ('计划结束', 'planned_end'),
-    ('现场负责人', 'contact'), ('工单号', 'ticket_no'),
+    ('变更操作人', 'contact'), ('工单号', 'ticket_no'),
   )
   completeness = []
   for label, key in fields:

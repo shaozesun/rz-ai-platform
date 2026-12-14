@@ -169,7 +169,7 @@ _LF_SCOPE_CONT = (
 
 
 # 重庆生产原文（2026-11-22 11:42，工单 RZKJ-CQ-A2-ZL-GZ-20261121-1）：联系人、值班工程师、
-# 变更负责人三个标签堆在一起。「现场负责人」列按「负责人优先、值班兜底」只取变更负责人（朱传佳），
+# 变更负责人三个标签堆在一起。「变更操作人」列按「负责人优先、值班兜底」只取变更负责人（朱传佳），
 # 值班工程师里的秦昊不进该列；号码一律剥掉。
 _CQ_LIVE = (
   '<p>【变更开始-A2-M1-4#二次泵维修】</p>'
@@ -198,6 +198,28 @@ _FS_CONTACT = (
   '【计划结束时间】2026-11-19 11:00\n'
   '【现场联系人】值班室电话：0757-88861571    值班工程师：张羽俊 13535865311\n'
   '【相关负责人】梁伟文 ：18666094221\n')
+
+# 惠州 part 实测：一条报文同时含「变更操作人 / 相关负责人 / 现场联系人(值班)」三个标签。
+# 三档口径：有「变更操作人」就只取它，其余标签与值班名单不并入（一张卡片 4~6 人的根因）。
+_PART_OPERATOR = (
+  '【A2分部】-变更开始通知\n'
+  '变更单号：RZKJ-HZ-A2-ZL-BG-20261205-1\n'
+  '变更名称：A2-M1-某检修\n'
+  '变更等级：中级\n'
+  '计划开始时间：2026-12-05 09:00\n'
+  '计划结束时间：2026-12-05 17:00\n'
+  '变更操作人：郑术生,王焦\n'
+  '相关负责人：王乐涵 15210717845\n'
+  '现场联系人：值班电话:0752-8883801 值班工程师:李龙 13712345678\n')
+
+# 「现场负责人」标签里夹值班块：张三 保留，值班电话及其后内容剥掉（`_strip_duty`）。
+_OWNER_WITH_DUTY = (
+  '【A2分部】-变更开始通知\n'
+  '变更单号：RZKJ-HZ-A2-ZL-BG-20261205-2\n'
+  '变更名称：A2-M1-某巡检\n'
+  '变更等级：中级\n'
+  '计划开始时间：2026-12-05 09:00\n'
+  '现场负责人：张三 值班电话：0752-8883801 值班工程师：李龙\n')
 
 
 def assert_equal(actual, expected, label):
@@ -240,7 +262,9 @@ def test_formats():
 
   fs_contact = parse.parse_message(_FS_CONTACT, _T0, park='佛山')
   assert fs_contact is not None and fs_contact['fmt'] == 'bracket'
-  assert_equal(fs_contact['contact'], '张羽俊、梁伟文', '佛山值班室电话是标签、只取真名')
+  # 现场联系人整行是「值班室电话… + 值班工程师张羽俊」，由 `_strip_duty` 从第一个值班块剥到行尾，
+  # 只剩下一行的相关负责人梁伟文；值班工程师张羽俊不再并入负责人列（三档口径）。
+  assert_equal(fs_contact['contact'], '梁伟文', '值班块剥掉、只留相关负责人')
   assert '室电话' not in fs_contact['contact'], '标签残余不得进负责人列'
 
   # 噪声（值班名单/天气）不含变更头 → 丢弃
@@ -284,6 +308,10 @@ def test_contact_names():
   assert_equal(cn('值班室电话：0757-88861571    值班工程师：张羽俊 13535865311\n'
                   '梁伟文 ：18666094221'),
                ['张羽俊', '梁伟文'], '值班室电话是标签、只取真名')
+  # `值班室电话` **不带冒号**、作为并列片段落进值侧时，`_LABEL_PREFIX` 会把 `值班` 剥掉、
+  # 剩下 `室电话`（3 字，过 2~4 字闸）。`_NON_NAME` 兜住这类字段名残余，别当姓名。
+  assert_equal(cn('李鑫、值班室电话、刘德龙'), ['李鑫', '刘德龙'],
+               '值侧残余「室电话」不是姓名')
 
 
 def test_cq_contact():
@@ -307,6 +335,40 @@ def test_cq_contact():
   # → 既有的模型兜底自动触发，从原文重新抽姓名（无需改 needs_llm 分支）。
   blob = {'contact': '', '_text': '现场负责人：张坤王泽涵朱涵涛', 'unknown': []}
   assert extract.needs_llm(blob) is True, '粘连判非法后 contact 为空 → 回落模型兜底'
+
+
+def test_operator_priority():
+  """变更操作人三档优先级：有「变更操作人」只取它（不并入相关负责人/值班）；负责人标签里的
+  值班块由 `_strip_duty` 剥掉，只留负责人姓名。"""
+  # 三标签同现：只取变更操作人 郑术生、王焦，相关负责人王乐涵/值班工程师李龙一律不进列。
+  op = parse.parse_message(_PART_OPERATOR, _T0, park='惠州')
+  assert op is not None and op['fmt'] == 'part'
+  assert_equal(op['contact'], '郑术生、王焦', '有变更操作人就只取它、不并入其余标签')
+  assert '王乐涵' not in op['contact'], '相关负责人不并入变更操作人'
+  assert '李龙' not in op['contact'], '值班工程师不并入变更操作人'
+
+  # 只有负责人标签且夹着值班块：张三 保留、值班电话/工程师剥掉。
+  owner = parse.parse_message(_OWNER_WITH_DUTY, _T0, park='惠州')
+  assert owner is not None and owner['fmt'] == 'part'
+  assert_equal(owner['contact'], '张三', '负责人标签里的值班块剥掉、只留姓名')
+
+
+def test_role_labels():
+  """变更操作人带「执行人：/监督人：」角色子标签：两名都保留，角色词本身剥掉（2026-12-09）。"""
+  cn = parse.contact_names
+  assert_equal(cn('执行人：付明振、监督人：欧阳瑞宏'), ['付明振', '欧阳瑞宏'],
+               '执行人+监督人都留、角色词剥掉')
+  assert_equal(cn('付明振、监督人：欧阳瑞宏'), ['付明振', '欧阳瑞宏'],
+               '无执行人前缀时同样剥监督人标签')
+
+  msg = ('【变更开始-通知】 | 变更工单号：RZKJ-LF-A1-ZL-BG-20261209-1 | 变更地点：A1数据中心 | '
+         '变更内容：冷塔季度维护 | 变更等级：中级 | '
+         '变更操作人：执行人：付明振、监督人：欧阳瑞宏 | '
+         '计划开始时间:2026-12-09 08:30 | 计划结束时间:2026-12-09 18:30')
+  ev = parse.parse_message(msg, _T0, park='廊坊')
+  assert ev is not None and ev['fmt'] == 'lf'
+  assert_equal(ev['contact'], '付明振、欧阳瑞宏', '两名都进变更操作人、无角色词')
+  assert '执行人' not in ev['contact'] and '监督人' not in ev['contact'], '角色词不入列'
 
 
 def test_source_table():
@@ -629,6 +691,59 @@ def test_only_interactive_counted():
   assert_equal(ev['message_id'], 'm-card', '来源消息 id 带出')
 
 
+def test_card_body_rebuild():
+  """交互卡片正文在 `user_dsl` 里重建：WS `text` 只是占位符时，从 user_dsl 取真实字段。
+
+  生产实测：WS 实时入库的卡片 `text` 只存占位符（`请升级至最新版本客户端`），真实正文在
+  `raw.body.user_dsl.body.elements[].text.content`，卡片头在 `user_dsl.header.title.content`。
+  """
+  from service.scheduled_task.change_notice import config, source, workflow
+
+  T = int(datetime(2026, 12, 8, 10, 0, tzinfo=_TZ).timestamp())
+  inner = {
+    'header': {'title': {'tag': 'plain_text', 'content': '【平湖A2分部】-变更结束通知'}},
+    'body': {'elements': [
+      {'tag': 'div', 'text': {'tag': 'lark_md', 'content': (
+        '变更单号：RZKJ-PH-A2-ZNH-BG-20261119-1\n'
+        '变更名称：消防给水及消火栓系统年度维护\n'
+        '变更等级：低风险\n'
+        '开始时间：2026-12-08 19:00:00\n'
+        '结束时间：2026-12-08 23:00:00\n')}},
+    ]},
+    'config': {}, 'schema': '2.0',
+  }
+  body = {'title': '【平湖A2分部】-变更结束通知', 'elements': [],
+          'user_dsl': json.dumps(inner, ensure_ascii=False)}
+  row = {
+    'chat_id': 'oc_ph_test', 'message_id': 'm-dsl', 'create_time': T,
+    'sender': '', 'sender_id': 'cli_app', 'sender_id_type': 'app_id',
+    'title': '平湖A2分部',
+    'text': '【平湖A2分部】-变更结束通知\n请升级至最新版本客户端，以查看内容',
+    'raw': {'msg_type': 'interactive', 'body': json.dumps(body, ensure_ascii=False)},
+  }
+
+  rebuilt = workflow._card_text(row['raw'])
+  assert_equal(rebuilt.split('\n')[0], '【平湖A2分部】-变更结束通知',
+               '卡片头取自 user_dsl.header.title.content')
+  assert 'RZKJ-PH-A2-ZNH-BG-20261119-1' in rebuilt, '正文取自 user_dsl.body.elements[].text'
+
+  orig_map, orig_load, orig_ready = (config.park_chat_map, source.load_messages,
+                                     workflow._schema_ready)
+  config.park_chat_map = lambda parks=None: {'平湖AB': 'oc_ph_test'}
+  source.load_messages = lambda start_s, end_s, chat_ids=None: [row]
+  workflow._schema_ready = True
+  try:
+    parsed = workflow._parse_rows(0, 1, ['平湖AB'])
+  finally:
+    config.park_chat_map = orig_map
+    source.load_messages = orig_load
+    workflow._schema_ready = orig_ready
+
+  assert_equal(len(parsed), 1, '占位 text + user_dsl 正文 → 按重建正文解析出 1 条')
+  assert_equal(parsed[0]['ticket_no'], 'RZKJ-PH-A2-ZNH-BG-20261119-1', '工单号来自 user_dsl')
+  assert_equal(parsed[0]['title'], '消防给水及消火栓系统年度维护', '变更名称来自 user_dsl')
+
+
 def test_history_keeps_text():
   """2026-12-08 之前的历史日仍按旧口径：纯文本报文照常计入，口径切换不回头改写历史。"""
   from service.scheduled_task.change_notice import config, source, workflow
@@ -666,7 +781,7 @@ def test_ph_format():
   assert_equal(ev['title'], '低压柜季度预防性维护', '维护事项')
   assert_equal(ev['ticket_no'], '', 'ph 无工单号')
   assert_equal(ev['status'], '进行中', '开启 → 进行中')
-  assert_equal(ev['contact'], '张作霖、朱冯汶', '现场负责人')
+  assert_equal(ev['contact'], '张作霖、朱冯汶', '变更操作人')
   assert_equal(ev['type'], '未标注', '无等级 → 未标注')
   assert_equal(ev['planned_start'].strftime('%H:%M'), '08:40', '计划开始')
   assert_equal(ev['planned_end'].strftime('%H:%M'), '22:00', '计划结束')
@@ -715,7 +830,7 @@ def test_rows_and_overview():
   assert_equal(tuple(rows[0].keys()), build.COLUMNS, '列声明与行键一致')
   by_park = {r['园区']: r for r in rows}
   assert_equal(by_park['廊坊']['变更等级'], '中级', '变更等级取报文原值')
-  assert_equal(by_park['廊坊']['现场负责人等级'], '', '无职级时该列留空')
+  assert_equal(by_park['廊坊']['变更操作人等级'], '', '无职级时该列留空')
 
   groups = build.overview(events)
   assert_equal(len(groups), 2, '两个园区')
@@ -813,8 +928,8 @@ def test_contact_level():
   assert_equal(people.decode_level(''), '', '空 → 空')
 
   assert_equal(len(build.COLUMNS), 14, '明细 14 列')
-  assert_equal(build.COLUMNS.index('现场负责人等级'),
-               build.COLUMNS.index('现场负责人') + 1, '等级紧跟负责人')
+  assert_equal(build.COLUMNS.index('变更操作人等级'),
+               build.COLUMNS.index('变更操作人') + 1, '等级紧跟变更操作人')
 
   async def fake(name, park):
     table = {
@@ -863,7 +978,7 @@ def test_contact_level():
 
 
 def test_match_matrix():
-  """等级匹配：变更类型 vs 现场负责人等级（逐级对应、取最高、无等级不判定）。"""
+  """等级匹配：变更类型 vs 变更操作人等级（逐级对应、取最高、无等级不判定）。"""
   cases = [
     ('低风险变更', '初级', '符合'),
     ('低风险变更', '', '无法判定'),
@@ -905,7 +1020,7 @@ def test_match_matrix():
 
 
 def test_multi_column():
-  """多人作业：≥2 人符合、单人/同名去重后 1 人不符合、无现场负责人写「未注明」。"""
+  """多人作业：≥2 人符合、单人/同名去重后 1 人不符合、无变更操作人写「未注明」。"""
   assert_equal(build.multi_of('张三、李四'), '符合', '两人合规')
   assert_equal(build.multi_of('张三、李四、王五'), '符合', '三人合规')
   assert_equal(build.multi_of('张三'), '不符合', '单人作业不合规')
@@ -936,7 +1051,7 @@ def test_multi_column():
   views = [build.group_view(r) for r in rows]
   assert_equal([v[build.MULTI_COLUMN] for v in views], ['符合', '不符合', '未注明'],
                'group_view 传播实时行')
-  snap = {'现场负责人': '张三、李四'}
+  snap = {'变更操作人': '张三、李四'}
   assert_equal(build.group_view(snap)[build.MULTI_COLUMN], '符合', 'group_view 快照行回算')
 
 
@@ -961,7 +1076,7 @@ def test_xlsx_export():
   header = [c.value for c in ws[1]]
   assert_equal(len(header), len(build.COLUMNS) + 2, '页面导出 16 列')
   assert_equal(header.index(xlsx.MATCH_COLUMN),
-               header.index('现场负责人等级') + 1, '等级匹配紧跟负责人等级')
+               header.index('变更操作人等级') + 1, '等级匹配紧跟变更操作人等级')
   assert_equal(header.index(xlsx.MULTI_COLUMN),
                header.index(xlsx.MATCH_COLUMN) + 1, '多人作业紧跟等级匹配')
   assert_equal(xlsx.PAGE_COLUMNS, build.PAGE_COLUMNS, '页面 records / 导出列同源')
@@ -1080,10 +1195,13 @@ def main():
   test_formats()
   test_contact_names()
   test_cq_contact()
+  test_operator_priority()
+  test_role_labels()
   test_repair_format()
   test_part_and_card_formats()
   test_plain_format()
   test_only_interactive_counted()
+  test_card_body_rebuild()
   test_ph_format()
   test_ph_pairing()
   test_pairing()

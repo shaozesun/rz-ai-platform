@@ -1,6 +1,6 @@
-"""现场负责人职级查询（综合管理平台人员档案，fail-open）。
+"""变更操作人职级查询（综合管理平台人员档案，fail-open）。
 
-变更报文只有负责人姓名，职级只在综合管理平台人员档案里，所以出表链路补一次查询。
+变更报文只有变更操作人姓名，职级只在综合管理平台人员档案里，所以出表链路补一次查询。
 
 **两个接口、各管一件事**（2026-11-20 实测）：
 - `GET /user/info/v2/{name}`：按姓名模糊查人，只用来拿 `uid` / `deptId` / `ownDeptId`。
@@ -36,7 +36,7 @@ _LEVEL_NUMBERS = {'1': '初级', '2': '中级', '3': '高级'}
 
 
 def extract_names(contact: str) -> list[str]:
-  """负责人字段 → 姓名列表（复用 `parse.contact_names`，剥号码/标签前缀、保序去重）。"""
+  """变更操作人字段 → 姓名列表（复用 `parse.contact_names`，剥号码/标签前缀、保序去重）。"""
   return parse.contact_names(contact)
 
 

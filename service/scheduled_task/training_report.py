@@ -1,6 +1,8 @@
 """One shared training analysis per previous natural week, using confirmed business rules."""
 import asyncio
 import json
+import hashlib
+import logging
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -17,6 +19,45 @@ KEY = 'training__langfang_ops__weekly'
 PREFIX = 'training__'
 CRON = '0 6 * * 1'
 NAME = '培训统计 · 全国各园区 · 每周' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('培训统计 · 廊坊润泽园区 · 每周' if settings.TRAINING_DEPARTMENTS_FILE else '培训统计 · 廊坊运维部 · 每周')
+logger = logging.getLogger(__name__)
+_refresh_task = None
+
+
+def training_revision():
+    """Fingerprint shipped training code and scope, independent of Git availability."""
+    root = Path(__file__).resolve().parents[2]
+    files = [Path(__file__), *sorted((root / 'service/query/training').glob('*.py'))]
+    digest = hashlib.sha256()
+    for path in files:
+        if not path.name.startswith('test_'):
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    digest.update(json.dumps([settings.TRAINING_SCOPE_ID, settings.TRAINING_CATEGORY_ID,
+                             settings.TRAINING_SCOPE_LABEL], ensure_ascii=False).encode())
+    if settings.TRAINING_DEPARTMENTS_FILE:
+        digest.update(Path(settings.TRAINING_DEPARTMENTS_FILE).read_bytes())
+    return digest.hexdigest()
+
+
+def start_version_refresh(task):
+    global _refresh_task
+    if task is None or not settings.TRAINING_REPORT_ENABLED:
+        return
+    async def refresh():
+        try:
+            await run_training_task(task, refresh_if_changed=True)
+        except Exception:
+            logger.exception('培训版本更新后重新生成上周报告失败，下次启动重试')
+    _refresh_task = asyncio.create_task(refresh())
+
+
+async def shutdown_version_refresh():
+    if _refresh_task and not _refresh_task.done():
+        _refresh_task.cancel()
+        try:
+            await _refresh_task
+        except asyncio.CancelledError:
+            pass
 
 
 async def ensure_task():
@@ -38,7 +79,7 @@ async def ensure_task():
 
 
 async def run_training_task(task, *, now: datetime | None = None, snapshot: dict | None = None,
-                            refresh_existing: bool = False):
+                            refresh_existing: bool = False, refresh_if_changed: bool = False):
     if task.template_id != KEY:
         raise ValueError('Unsupported training report scope')
     start, end = window(now)
@@ -49,10 +90,13 @@ async def run_training_task(task, *, now: datetime | None = None, snapshot: dict
         return None
     run = None
     begun = time.monotonic()
+    existing = None
     try:
+        revision = training_revision()
         existing = await mongodb_manager.db[repo.RUNS_COLLECTION].find_one({
-            'task_id': task.task_id, 'period_key': period_key, 'status': {'$in': [RunStatus.SUCCESS.value, RunStatus.FAILED.value]} if refresh_existing else RunStatus.SUCCESS.value})
-        if existing and not refresh_existing:
+            'task_id': task.task_id, 'period_key': period_key, 'status': {'$in': [RunStatus.SUCCESS.value, RunStatus.FAILED.value]} if refresh_existing or refresh_if_changed else RunStatus.SUCCESS.value}, sort=[('triggered_at', -1)])
+        if existing and not refresh_existing and (not refresh_if_changed or
+                (existing['status'] == RunStatus.SUCCESS.value and existing.get('training_revision') == revision)):
             return existing['run_id']
         if existing:
             rid, thread = existing['run_id'], existing['thread_id']
@@ -62,7 +106,8 @@ async def run_training_task(task, *, now: datetime | None = None, snapshot: dict
             thread = f'rz-agent-sched-{task.task_id}-{rid}'
             run = await repo.create_run(task.task_id, run_id=rid, thread_id=thread,
                                         preset_key=KEY, period_key=period_key, period_label=period_label)
-        await repo.finish_run(rid, status=RunStatus.RUNNING)
+        if not existing or existing['status'] != RunStatus.SUCCESS.value:
+            await repo.finish_run(rid, status=RunStatus.RUNNING)
         park = bool(settings.TRAINING_DEPARTMENTS_FILE)
         if park:
             from service.query.training.park import collect_park
@@ -120,9 +165,14 @@ async def run_training_task(task, *, now: datetime | None = None, snapshot: dict
                              artifact_urls=[prefix + filename, prefix + source.name],
                              report_navigation=navigation,
                              duration_ms=int((time.monotonic() - begun) * 1000))
+        await mongodb_manager.db[repo.RUNS_COLLECTION].update_one(
+            {'run_id': rid}, {'$set': {'training_revision': revision}})
         return rid
     except Exception as e:
-        if run:
+        if existing and existing['status'] == RunStatus.SUCCESS.value:
+            await mongodb_manager.db[repo.RUNS_COLLECTION].update_one(
+                {'run_id': existing['run_id']}, {'$set': {k: v for k, v in existing.items() if k != '_id'}})
+        elif run:
             # Client errors are sanitized; do not dump request bodies or credentials.
             await repo.finish_run(run.run_id, status=RunStatus.FAILED,
                                  error=f'{type(e).__name__}: {str(e)[:300]}',

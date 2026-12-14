@@ -838,7 +838,18 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
            **({'承办总数': r.get('total'), '超时率%': r.get('rate')}
               if handlers.get('annotated') else {})}
           for r in handlers['rows']]
-      summary = (info.get('summary') or '').strip()
+      summ = info.get('summary')
+      if isinstance(summ, dict):
+        rows = summ.get('rows') or []
+        summary = str(summ.get('summary') or '').strip()
+      else:
+        rows = []
+        summary = str(summ or '').strip()
+      if rows:
+        d['超时工单进展归纳（逐单）'] = [
+          {'工单编号': r.get('ticketNo'), '故障名称': r.get('projectName'),
+           '关键过程': r.get('process'), '超时情况': r.get('status')}
+          for r in rows]
       if summary:
         d['超时工单进展归纳'] = summary
     dept = stats.get('dept') or {}

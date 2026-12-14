@@ -494,8 +494,8 @@ def _build_html(result: dict, window: dict, period_label: str,
     f'{_pair_table("园区", "变更量", [[p["label"], p["count"]] for p in ov["by_park"]], "无园区分布数据。")}'
     '<h3>数据中心分布（Top N）</h3>'
     f'{_pair_table("数据中心", "变更量", [[p["label"], p["count"]] for p in ov["by_dc"]], "无数据中心分布数据。")}'
-    '<h3>负责人工作量（Top N）</h3>'
-    f'{_pair_table("现场负责人", "变更量", [[p["label"], p["count"]] for p in ov["contact_top"]], "变更通知未填写现场负责人。")}'
+    '<h3>变更操作人工作量（Top N）</h3>'
+    f'{_pair_table("变更操作人", "变更量", [[p["label"], p["count"]] for p in ov["contact_top"]], "变更通知未填写变更操作人。")}'
     f'{ch2_link}'
     + _note('数据来源：各园区「日常运维工作」群的每日变更通知，一条变更工单可拆为多次'
             '日常变更；统计以群消息为准，工单号缺失的事件不参与工单关联。')
@@ -551,7 +551,7 @@ def _build_html(result: dict, window: dict, period_label: str,
     f'{table(["规则", "违规", "无法判定", "合规", "合规率"], rules_rows)}'
     + _note('合规率（事件级）＝无任何不合规规则的事件数 / 总事件数；'
             '无法判定的规则不计入不合规。规则可扩展：每新增一条规则自动进入汇总与附录。')
-    + '<h3>变更等级与负责人职级匹配</h3>'
+    + '<h3>变更等级与变更操作人职级匹配</h3>'
     + f'{_pair_table("匹配结果", "变更量", match_rows, "无可判定的等级匹配数据。")}'
     + '<h3>字段完整率</h3>'
     + f'{table(["字段", "已填", "缺失", "缺失率"], complete_rows)}'

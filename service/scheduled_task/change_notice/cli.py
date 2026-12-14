@@ -47,8 +47,8 @@ def _print(rows: list[dict], groups: list[dict]) -> None:
           f"({', '.join(f'{k} {v}' for k, v in group['by_type'].items() if v)})")
   for row in rows:
     print(f"- [{row['园区']}/{row['数据中心']}] {row['维护事项']} · {row['变更类型']} · "
-          f"{row['执行状态']} · {row['工单号'] or '-'} · 负责人 {row['现场负责人'] or '-'}"
-          f"（{row['现场负责人等级'] or '-'}） · 计划 {row['计划开始'] or '-'}")
+          f"{row['执行状态']} · {row['工单号'] or '-'} · 变更操作人 {row['变更操作人'] or '-'}"
+          f"（{row['变更操作人等级'] or '-'}） · 计划 {row['计划开始'] or '-'}")
 
 
 async def _collect(args, window: dict, parks: list[str]) -> list[dict]:

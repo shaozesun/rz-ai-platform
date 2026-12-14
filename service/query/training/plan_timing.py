@@ -8,6 +8,10 @@ from .summary import TZ, created_at, release_label, reporting_week, started_at
 
 
 def normalized(text):
+    # Customer-service plans append their year to the topic, while releases put
+    # it before the topic and append the session number (e.g. 培训四).
+    # Ignore only this confirmed metadata suffix; keep equipment/topic numbers.
+    text = re.sub(r'(客户服务培训)\s*20\d{2}年?(?!\d)', r'\1', text or '')
     text = re.sub(r'[（(]\s*(?:预防|预测)(?:\s*[+＋、/]\s*(?:预防|预测))*\s*[）)]', '', text or '')
     text = re.sub(r'[（(]\s*SOP\s*[）)]', '', text, flags=re.I)
     text = re.sub(r'[^\w\u4e00-\u9fff]', '', text).lower()

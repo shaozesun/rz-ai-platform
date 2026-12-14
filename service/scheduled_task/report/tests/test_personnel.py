@@ -3,11 +3,13 @@
 跑法：python -m service.scheduled_task.report.tests.test_personnel
 """
 
+import asyncio
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from service.query.mgmt.http import MgmtError
 from service.scheduled_task.report.personnel import (
-  build_html, dedupe_people, dept_summary, diff_certs, extract_certs,
+  _TABLE_CSS, _call_with_retry, build_html, dedupe_people, dept_summary, diff_certs, extract_certs,
   monthly_defer_local, rows_in_report, section4_non_prof_rows, section4_no_cert_rows,
   park_summary, person_row, sort_by_tenure, specialty_cert_rows, specialty_kpi,
   specialty_cert_type_table_rows, specialty_summary_rows, tenure_from_working_years,
@@ -16,7 +18,8 @@ from service.scheduled_task.report.personnel_cert_taxonomy import analyze_person
 from service.scheduled_task.report.personnel_scope import (
   dept_in_building_scope, filter_scope_rows,
 )
-from service.scheduled_task.report_templates import preset_cron, preset_name
+from core.sandbox.report_style import RZ_CSS
+from service.scheduled_task.report_templates import preset_cron, preset_frequency, preset_name
 
 
 def _row(**kwargs):
@@ -32,13 +35,17 @@ def test_preset_name_and_clock():
   assert preset_name('personnel', '廊坊', 'weekly', '廊坊园区') == '人员信息报告 · 廊坊园区 · 每周'
   assert preset_name('personnel', 'nationwide', 'monthly') == '人员信息报告 · 全国 · 每月'
   assert '分析报告' not in preset_name('personnel', '平湖', 'weekly', '平湖园区')
-  assert preset_cron('personnel__廊坊__weekly') == '10 10 * * 1'
-  assert preset_cron('personnel__平湖__weekly') == '20 10 * * 1'
-  assert preset_cron('personnel__惠州__weekly') == '25 10 * * 1'
-  assert preset_cron('personnel__佛山__weekly') == '30 10 * * 1'
-  assert preset_cron('personnel__重庆__weekly') == '35 10 * * 1'
-  assert preset_cron('personnel__nationwide__weekly') == '40 10 * * 1'
-  assert preset_cron('personnel__廊坊__monthly') == '10 10 1 * *'
+  assert preset_cron('personnel__廊坊__weekly') == '30 22 * * 5'
+  assert preset_cron('personnel__平湖__weekly') == '35 22 * * 5'
+  assert preset_cron('personnel__惠州__weekly') == '40 22 * * 5'
+  assert preset_cron('personnel__佛山__weekly') == '45 22 * * 5'
+  assert preset_cron('personnel__重庆__weekly') == '50 22 * * 5'
+  assert preset_cron('personnel__nationwide__weekly') == '55 22 * * 5'
+  assert preset_cron('personnel__廊坊__monthly') == '30 22 1 * *'
+  assert preset_frequency('personnel__平湖__weekly').startswith('每周五 ')
+  assert preset_frequency('breakdown__nationwide__weekly').startswith('每周一 ')
+  assert 'table-layout: fixed' not in RZ_CSS
+  assert 'table-layout: fixed' in _TABLE_CSS
   # 工单错峰不被人员条目挤偏：故障仍是类型序号 1 → 03:05
   assert preset_cron('breakdown__nationwide__weekly') == '5 3 * * 1'
 
@@ -348,6 +355,35 @@ def test_pinghu_two_people_count_as_qualified_without_their_certs():
   assert has_prev
   assert all(c.get('uid') != 'sun' for c in changes)
 
+
+def test_park_fetch_retries_login_failure_only():
+  calls = {'n': 0}
+
+  async def fetch():
+    calls['n'] += 1
+    if calls['n'] < 3:
+      raise MgmtError('综合管理平台调用失败 path=/authority/userrole/v3/current/dept: 用户未登录或登录失效')
+    return ('ok',)
+
+  slept: list[int] = []
+
+  async def sleep(delay):
+    slept.append(delay)
+
+  got = asyncio.run(_call_with_retry('平湖园区', fetch, sleep=sleep))
+  assert got == ('ok',)
+  assert calls['n'] == 3 and slept == [5, 15]
+
+  async def missing():
+    raise RuntimeError('平湖园区 没有解析到公司 id')
+
+  try:
+    asyncio.run(_call_with_retry('平湖园区', missing, sleep=sleep))
+  except RuntimeError as exc:
+    assert '公司 id' in str(exc)
+  else:
+    raise AssertionError('公司解析失败不应重试')
+
 if __name__ == '__main__':
   test_preset_name_and_clock()
   test_monday_the_first_defers_to_tuesday_same_clock()
@@ -361,6 +397,7 @@ if __name__ == '__main__':
   test_grace_no_cert_left_out_of_headcount_and_section42()
   test_section4_sort_by_specialty_dept_tenure()
   test_pinghu_two_people_count_as_qualified_without_their_certs()
+  test_park_fetch_retries_login_failure_only()
   test_specialty_summary_three_rows_dedupe_certs()
   test_park_summary_aggregates_by_park_only()
   test_html_nationwide_section2_by_park()

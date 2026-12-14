@@ -60,11 +60,11 @@ _CENTER = Alignment(horizontal='center', vertical='center')
 _WIDTHS = {
   '园区': 8, '数据中心': 10, '变更类型': 16, '维护事项': 40, '执行状态': 10,
   '计划开始': 18, '计划结束': 18, '实际开始': 18, '实际结束': 18,
-  '工单号': 30, '变更等级': 10, '现场负责人': 18, '现场负责人等级': 12,
+  '工单号': 30, '变更等级': 10, '变更操作人': 18, '变更操作人等级': 12,
   MATCH_COLUMN: 12, MULTI_COLUMN: 12, '消息时间': 20, '合计': 8,
 }
 _CENTER_COLUMNS = {'园区', '数据中心', '变更类型', '执行状态', '变更等级',
-                   '现场负责人等级', MATCH_COLUMN, MULTI_COLUMN, '合计'}
+                   '变更操作人等级', MATCH_COLUMN, MULTI_COLUMN, '合计'}
 _CENTER_COLUMNS.update(TYPE_ORDER)
 _CENTER_COLUMNS.update(STATUS_ORDER)
 

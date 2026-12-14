@@ -48,8 +48,7 @@ def _rest_client():
   )
 
 
-async def _main(which: str) -> int:
-  chats = config.push_chat_ids()
+async def _main(which: str, chats: list[str]) -> int:
   if not chats:
     print('未配置 CHANGE_FORECAST_PUSH_CHAT_ID，退出')
     return 1
@@ -78,4 +77,8 @@ async def _main(which: str) -> int:
 if __name__ == '__main__':
   ap = argparse.ArgumentParser(description='把变更预报/变更统计 xlsx 推到变更通报测试群')
   ap.add_argument('--which', choices=['forecast', 'stats', 'both'], default='both')
-  sys.exit(asyncio.run(_main(ap.parse_args().which)))
+  ap.add_argument('--chat', default='',
+                  help='只推指定群（逗号分隔 chat_id）；留空=配置里的全部群')
+  args = ap.parse_args()
+  chats = [c.strip() for c in args.chat.split(',') if c.strip()] or config.push_chat_ids()
+  sys.exit(asyncio.run(_main(args.which, chats)))

@@ -3,9 +3,11 @@
 窗口＝**当天**（`Asia/Shanghai` 00:00 ~ 运行时刻，按消息 `create_time` 归属）。
 定时预设 18:10 跑时即「当天截至 18:10」；当天更晚的消息次日那轮不再回头统计。
 **只统计交互卡片**（`msg_type='interactive'`，2026-12-08 口径）：手发的纯文本报文不再进统计
-（`_parse_rows` 只放行 interactive）；卡片正文取 WS 实时入库的完整 `text`（`_walk_texts` 抽取，
-无需再拼 `user_dsl`）。拉取回补**不回写交互卡片**（`message.list` 对卡片只给占位符，会冲掉
-WS 完整正文，见 `sync_window`）。另排除「**交接班助手**」发的交接班卡片（非变更统计）。
+（`_parse_rows` 只放行 interactive）。WS 实时入库的卡片 `text` 只是占位符
+（`请升级至最新版本客户端，以查看内容`），真实正文（工单号/变更名称/等级/时间）只在
+`raw.body.user_dsl` 里，故解析前先用 `_card_text` 由 `user_dsl` 重建正文。拉取回补**不回写交互
+卡片**（`message.list` 对卡片只给占位符，会冲掉 WS 完整正文，见 `sync_window`）。另排除
+「**交接班助手**」发的交接班卡片（非变更统计）。
 
 落库与产物路径对齐事件统计表 / 不合规检查：`finish_run` 必写
 status/artifact_urls/error/duration_ms；产物落 `{DATA_DIR}/{thread_id}/{dataset_id}/`，
@@ -77,24 +79,38 @@ def _human_only(rows: list[dict]) -> list[dict]:
   return [r for r in rows if (r.get('sender_id_type') or '') != 'app_id']
 
 
-# 已停用，保留备查：2026-12-08 起改为统计交互卡片，卡片正文直接用 WS 实时入库的完整 `text`
-# （`_walk_texts` 抽取），`_card_text` 的 `user_dsl` 拼装路径只属拉取侧、已不参与统计。
+# 佛山/惠州：早先只有这两园区的机器人卡片纳统计，`cli._diag` 仍用它做诊断标注（统计主链已按全园区）。
 _CARD_PARKS = frozenset({'佛山', '惠州'})
 
 
+def _collect_texts(node, out: list[str]) -> None:
+  """递归收集任意层级下 `text`/`title` 节点的 `content`（顺序保真，去重交给调用方）。"""
+  if isinstance(node, dict):
+    for key, val in node.items():
+      if (key in ('text', 'title') and isinstance(val, dict)
+          and isinstance(val.get('content'), str)):
+        if val['content'].strip():
+          out.append(val['content'])
+      elif isinstance(val, (dict, list)):
+        _collect_texts(val, out)
+  elif isinstance(node, list):
+    for item in node:
+      _collect_texts(item, out)
+
+
 def _card_text(raw: dict) -> str:
-  """交互卡片 → `标题\\n正文`（正文按 `\\n` 拼接各 element 文本）；取不到返回 ''。
+  """交互卡片 → `卡片头\\n正文`（按 `user_dsl` 递归收集各文本块）；取不到返回 ''。
 
-  已停用，保留备查：统计链读 WS 实时入库的完整 `text` 即可，本函数（拉取侧 `user_dsl` 形态）
-  不再被调用。
-
-  存储形态 `raw = {"body": "<JSON字符串>", "msg_type": "interactive"}`，
-  `body = {"title", "user_dsl", ...}`，`user_dsl` 再一层 JSON，正文在
-  `body.elements[*].text.content`（一整块 `标签：值` 文本）。body/user_dsl 字段
-  既可能是 str 也可能是 dict，两种都兼容；任何异常一律返回 ''，绝不送半截文本进解析。
+  **WS 实时入库的 `text` 只是占位符**（`请升级至最新版本客户端，以查看内容`），真实正文只在
+  `user_dsl` 里，故交互卡片统计前必须走本函数重建。存储形态
+  `raw = {"body": "<JSON字符串>", "msg_type": "interactive"}`，`body = {"title", "elements",
+  "user_dsl"}`，`user_dsl` 再一层 JSON：卡片头 `header.title.content`（如
+  `【A12分部】-变更开始通知`）+ 正文 `body.elements[*].text.content`（一整块 `标签：值` 文本）。
+  body/user_dsl 字段既可能是 str 也可能是 dict，两种都兼容；任何异常一律返回 ''，绝不送半截
+  文本进解析。
   """
   try:
-    body = raw.get('body')
+    body = raw.get('body') if isinstance(raw, dict) else None
     if isinstance(body, str):
       body = json.loads(body)
     if not isinstance(body, dict):
@@ -104,17 +120,18 @@ def _card_text(raw: dict) -> str:
       dsl = json.loads(dsl)
     if not isinstance(dsl, dict):
       return ''
-    outer = dsl.get('body') if isinstance(dsl.get('body'), dict) else {}
-    parts: list[str] = []
-    for el in outer.get('elements') or []:
-      text = ((el or {}).get('text') or {}).get('content') if isinstance(el, dict) else ''
-      if isinstance(text, str) and text.strip():
-        parts.append(text)
-    content = '\n'.join(parts).strip()
-    if not content:
-      return ''
-    title = (body.get('title') or '').strip()
-    return f'{title}\n{content}' if title else content
+    out: list[str] = []
+    header = ((dsl.get('header') or {}).get('title') or {}).get('content')
+    if isinstance(header, str) and header.strip():
+      out.append(header)
+    _collect_texts(dsl.get('body') or {}, out)
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for item in out:
+      if item not in seen:
+        seen.add(item)
+        uniq.append(item)
+    return '\n'.join(uniq)
   except Exception:
     return ''
 
@@ -336,14 +353,15 @@ def _is_empty_event(event: dict) -> bool:
   ))
 
 
-def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
+def _parse_rows(start_s: int, end_s: int,
+                parks: list[str] | None = None) -> list[dict]:
   """读库 → 确定性解析（同步；不调模型、不配对）。口径按**每条消息的归属日**分流。
 
   - **2026-12-08 及以后**（`create_time >= CARD_ONLY_FROM_S`）：**只统计交互卡片**
     （`msg_type='interactive'`）——手发的纯文本报文（`lf`/`bracket`/`plain`/`repair`/`part`
-    等）不再进统计（用户：卡片字段更全，各群现在发的就是卡片）；卡片正文直接取 WS 实时入库的
-    完整 `text`（`_walk_texts` 抽取）。两类卡片跳过：① **交接班助手**交接班卡片；② 只剩头/
-    占位符的空卡片（见 `_is_empty_event`）。
+    等）不再进统计（用户：卡片字段更全，各群现在发的就是卡片）。WS 入库的卡片 `text` 只是
+    占位符，解析前先用 `_card_text` 由 `user_dsl` 重建真实正文。两类卡片跳过：① **交接班
+    助手**交接班卡片；② 只剩头/占位符的空卡片（见 `_is_empty_event`）。
   - **2026-12-08 之前**（历史日）：仍按**旧口径**——**文本+卡片都解析**，不加 msg_type/交接班/
     空事件过滤，只要 `parse_message` 能解析出事件就保留。口径切换**不回头改写历史**（否则历史
     那些纯文本报文会被滤掉整段变 0）。
@@ -368,12 +386,16 @@ def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> lis
         continue
       if _is_handover_card(row, text):
         continue
+      # 卡片正文重建：WS 入库的 `text` 只是占位符（请升级至最新版本），真实正文在 user_dsl。
+      text = _card_text(raw) or text
     # 姓名未反查到时留空（别把 open_id 当名字），展示层写「未知发送者」
     event = parse.parse_message(
       text, row.get('create_time') or 0, park=park,
       sender=(row.get('sender') or ''))
     if not event:
       continue
+    # 卡片口径剔除只剩头/占位符的空卡片；历史日（非 card_only）不加此过滤，否则纯文本报
+    # 文会被整段滤掉变 0。
     if card_only and _is_empty_event(event):
       continue
     event['sender_id'] = (row.get('sender_id') or '').strip()

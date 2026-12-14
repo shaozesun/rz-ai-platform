@@ -90,9 +90,16 @@ def _parse_period(text: str) -> tuple[str, datetime] | None:
 
 
 async def _preset_task(key: str) -> ScheduledTask | None:
-  doc = await mongodb_manager.db[repo.TASKS_COLLECTION].find_one(
-    {'template_id': key, 'created_by': repo.SYSTEM_USER_ID})
-  return ScheduledTask(**doc) if doc else None
+  # 对齐报告页 `_preset_tasks`：同一 template_id 存在重复 system 文档（历史 4-worker 并发
+  # ensure 竞态遗留）时，两边都用**确定性**规则选一条 —— 启用优先、再 `_id` 升序取最早，
+  # 与调度器 `get_due_tasks()`（只跑 enabled）同口径。补跑必须落到同一条，否则 run 挂到
+  # 别的 task_id 上、报告页读不到（2026-12 全国/佛山/惠州/重庆 W50 故障报告即此因）。
+  docs = await mongodb_manager.db[repo.TASKS_COLLECTION].find(
+    {'template_id': key, 'created_by': repo.SYSTEM_USER_ID}).to_list(None)
+  if not docs:
+    return None
+  doc = min(docs, key=lambda d: (0 if d.get('enabled') else 1, d.get('_id')))
+  return ScheduledTask(**doc)
 
 
 async def _enabled_presets() -> list[ScheduledTask]:

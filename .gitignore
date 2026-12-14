@@ -7,6 +7,13 @@ deploy/config/kafka-ui.env
 deploy/config/tdengine.env
 # Grafana 数据源口令（含只读账号口令；同上）
 deploy/config/grafana.env
+# Kafka SASL 凭据（sspaas 固定账号，dev/prod 同口径；绝不可入库）
+deploy/kafka-dev/kafka_server_jaas.conf
+deploy/kafka-dev/sasl-client.properties
+deploy/kafka-prod/client.properties
+deploy/kafka-prod/kafka_server_jaas.conf
+# 生产部署 compose（含 PG/minio 明文口令；仓库历史从未跟踪该文件）
+deploy/docker-compose.yaml
 *.pem
 *.key
 *.crt

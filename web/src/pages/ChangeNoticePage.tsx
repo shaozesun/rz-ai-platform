@@ -198,7 +198,7 @@ export default function ChangeNoticePage() {
   return (
     <PlatformShell
       title="变更统计"
-      description="园区日常运维群里的变更通知（只统计人发的消息，机器人卡片不计），按自然日汇总各园区 × 数据中心的变更类型、维护事项、执行状态，并核对现场负责人等级是否满足变更等级要求"
+      description="园区日常运维群里的变更通知（只统计人发的消息，机器人卡片不计），按自然日汇总各园区 × 数据中心的变更类型、维护事项、执行状态，并核对变更操作人等级是否满足变更等级要求"
     >
       <BoardHeader
         onBack={() => navigate('/ops')}
@@ -227,7 +227,7 @@ export default function ChangeNoticePage() {
               </div>
               {skeleton && (
                 <p className="mt-2 max-w-md text-xs text-muted-foreground">
-                  正在统计群消息，首次加载需补全字段并核对负责人等级，约需 1 分钟…
+                  正在统计群消息，首次加载需补全字段并核对变更操作人等级，约需 1 分钟…
                 </p>
               )}
             </div>

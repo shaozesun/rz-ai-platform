@@ -121,6 +121,8 @@ class AgentService:
       settings.DCIM_ENABLED,
       settings.MGMT_ENABLED,
       settings.SECURITY_ENABLED,
+      settings.SECURITY_INSTANCES,
+      settings.SECURITY_INSTANCES_FILE,
       settings.WEB_ENABLED,
       settings.WEB_SEARCH_BASE_URL,
       settings.BROWSER_ENABLED,

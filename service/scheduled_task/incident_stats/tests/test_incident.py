@@ -234,6 +234,16 @@ def test_report_field():
   # 卡片把冒号写在括号内、标签后再跟一个冒号：两种写法都要取到干净的「值」
   for text in ('【事件概述：】 : 市电B路电压过低', '【事件概述】:市电B路电压过低'):
     assert build._report_field(text, ('事件概述',)) == '市电B路电压过低', text
+  # 巡检发现类报文：括号内带空格 + 单行多字段（现场 A7 通报真实形态）。
+  # 取值必须只到下一个 【，不能把后面的【冗余配置】等一起串进来。
+  one_line = ('【RZ-LF-A7数据中心事件速报】 【 发生时间 】 2026年12月09日09时31分24秒 '
+              '【 事件概述 】 F4-6#UPS-S3-42节内阻高报警 【 告警值 】 4.40MΩ')
+  assert build._report_field(one_line, ('事件概述', '事件名称', '事件类型')) == \
+      'F4-6#UPS-S3-42节内阻高报警'
+  first_line = ('【RZ-LF-A7数据中心事件通报】 【 事件来源 】 巡检发现 '
+                '【 影响范围 】 F4-6#UPS-S3组42节蓄电池 【 冗余配置 】 2N')
+  assert build._report_field(first_line, ('地点', '影响范围', '事件位置')) == \
+      'F4-6#UPS-S3组42节蓄电池'
 
 
 def test_duration_text():
@@ -254,11 +264,14 @@ def test_place_and_park():
   assert rules.place('平湖A', '廊坊园区A12数据中心') == '平湖园区廊坊园区A12数据中心'
 
 
-def _report(kind, ts, cluster='廊坊', event_log_id=None, text='', event_time=None):
+_UNSET = object()   # 区分「不传 event_time(=默认用 ts)」与「显式传 None(=发生时间缺失)」
+
+
+def _report(kind, ts, cluster='廊坊', event_log_id=None, text='', event_time=_UNSET):
   return {
     'kind': kind, 'create_time': ts, 'cluster': cluster,
     'event_log_id': event_log_id, 'text': text,
-    'event_time': event_time if event_time is not None else ts,
+    'event_time': ts if event_time is _UNSET else event_time,
   }
 
 
@@ -278,23 +291,49 @@ def test_group_reports():
   ])
   assert len(groups) == 2
 
-  # 无告警：速报就近吸附到同园区首报（±900s）
+  # 无告警且发生时间缺失：速报就近吸附到同园区首报（±900s，按消息时间）
   groups = build._group_reports([
-    _report('first', _T0 + 300),
-    _report('sos', _T0 + 240),
+    _report('first', _T0 + 300, event_time=None),
+    _report('sos', _T0 + 240, event_time=None),
   ])
   assert len(groups) == 1 and len(groups[0]['reports']) == 2
 
-  # 超出 900s → 各成一行
+  # 无告警且发生时间缺失、消息时间超出 900s → 各成一行
   groups = build._group_reports([
-    _report('first', _T0 + 300),
-    _report('sos', _T0 - 700),
+    _report('first', _T0 + 300, event_time=None),
+    _report('sos', _T0 - 700, event_time=None),
   ])
   assert len(groups) == 2
 
   # 只有速报 → 仍出行
   groups = build._group_reports([_report('sos', _T0)])
   assert len(groups) == 1
+
+  # 未匹配但发生时间精确同秒（同园区）：1 速报 + 多条通报 → 并成 1 组、速报时间不空
+  groups = build._group_reports([
+    _report('sos', _T0 + 60, event_time=_T0),
+    _report('first', _T0 + 120, event_time=_T0),
+    _report('first', _T0 + 600, event_time=_T0),
+  ])
+  assert len(groups) == 1 and len(groups[0]['reports']) == 3
+  row = build._compose(groups[0], None, {}, 1)
+  assert row['速报时间'] and row['首报时间']
+
+  # 同一秒已有唯一匹配组：未匹配速报并入它，速报时间补齐、不多出一行
+  groups = build._group_reports([
+    _report('first', _T0 + 120, event_log_id='E1', event_time=_T0),
+    _report('sos', _T0 + 60, event_time=_T0),
+  ])
+  assert len(groups) == 1
+  assert {r.get('event_log_id') for r in groups[0]['reports']} == {'E1', None}
+  assert build._compose(groups[0], None, {}, 1)['速报时间']
+
+  # 未匹配报文发生时间精确同秒但跨园区 → 绝不并
+  groups = build._group_reports([
+    _report('first', _T0 + 120, cluster='廊坊', event_time=_T0),
+    _report('sos', _T0 + 60, cluster='平湖', event_time=_T0),
+  ])
+  assert len(groups) == 2
 
 
 def test_repeated_reports_latest_wins():
@@ -592,11 +631,57 @@ def test_ewatch_report():
     ('sos', want, 3366.0, '')
   assert row['title'] == '华为'
 
-  # 无告警：事件名称/类型留空
+  # 无告警：用 eWatch 报文自身字段回填（地点=机房描述、名称=对象描述、类型=监控项中文段）
   entry = build._compose({'reports': [dict(row, cluster='廊坊')]}, None, {}, 1)
-  assert entry['事件名称'] == '' and entry['事件类型'] == ''
-  assert entry['地点'] == '廊坊'
+  assert entry['地点'] == '润泽信息港 A6-M2-4F-401 风冷机房'
+  assert entry['事件名称'] == 'A6M24012-3FW'
+  assert entry['事件类型'] == 'BranchPower'   # 监控项无中文段时取原值
   assert len(entry) == len(build.COLUMNS) == 20
+
+
+def test_parse_ewatch():
+  """eWatch 报文解析：去括号取可读描述、监控项取中文段、非 eWatch 返回 {}。"""
+  parsed = feishu.parse_ewatch(_EWATCH)
+  assert parsed['机房'] == '润泽信息港 A6-M2-4F-401 风冷机房'
+  assert parsed['对象'] == 'A6M24012-3FW'
+  assert parsed['监控项'] == 'BranchPower'
+  assert parsed['级别'] == '警告'
+  # 单行形态同样能取到
+  single = feishu.parse_ewatch(_EWATCH_SINGLE)
+  assert single['机房'] == '润泽信息港 A6-M2-4F-401 风冷机房'
+  assert single['对象'] == 'A6M24012-3FW'
+  # 卡片式通报不是 eWatch
+  assert feishu.parse_ewatch(_CARD) == {}
+
+
+def test_ewatch_unmatched_fill():
+  """A5M4 真实形态：监控项带破折号分隔的英文尾 + 阈值，回填时只取中文段，
+  不被英文污染事件类型（生产实测行 16925 原文）。"""
+  text = (
+    '【华为】<eWatch><告警产生>\n'
+    '对象:rz54pddcjk13024(润泽信息港-A5M4-2F电池室-B1电池组1第24节电池)\n'
+    '机房:rz54pd(润泽信息港A5-M4-2F-配电室)\n'
+    '时间:2026-12-06 16:34:23 GMT+08:00\n'
+    '监控项:UPS铅酸电池_单体电压绝对值_4V＜浮充电压＜13V-UPS lead-acid battery: '
+    'single cell voltage 4 V＜float charge voltage＜13 V\n'
+    '告警值:0.0\n'
+    '描述:单体电压低于安全值\n'
+    '级别:严重\n'
+    '来源:廊坊 CDC'
+  )
+  want = _ts(2026, 12, 6, 16, 34, 23)
+  row = feishu.build_report_row(
+    chat_id='oc_a', message_id='om_a5', create_s=want + 120, text=text,
+    sender='机器人', sender_id='cli_x', sender_id_type='app_id', msg_type='text',
+  )
+  parsed = feishu.parse_ewatch(text)
+  # NFKC 把全角 ＜ 归一成 <；破折号后的英文尾被切掉
+  assert parsed['监控项'] == 'UPS铅酸电池_单体电压绝对值_4V<浮充电压<13V'
+  entry = build._compose({'reports': [dict(row, cluster='廊坊')]}, None, {}, 1)
+  assert entry['地点'] == '润泽信息港A5-M4-2F-配电室'
+  assert entry['事件名称'] == '润泽信息港-A5M4-2F电池室-B1电池组1第24节电池'
+  assert entry['事件类型'] == 'UPS铅酸电池_单体电压绝对值_4V<浮充电压<13V'
+  assert entry['发生时间'] == rules.fmt_event_time(want)
 
 
 def test_ewatch_single_line_time():
@@ -1795,6 +1880,56 @@ def test_alarm_candidates_sql_shape():
   assert 'UNION ALL' in sql and 'NOT EXISTS' in sql
   assert sql.index('a.alarm_time BETWEEN') > sql.index('UNION ALL')
   _assert_sql_tokens(sql)
+
+
+def test_pending_reports_query_shape():
+  """待匹配队列必须①排除 event_time 为空、②按 create_time **倒序**取。
+
+  原写法按 ASC 取最老 N 条，没接 DCIM 的园区 + 没解析出发生时间的报文永远配不上、
+  原地堵死队首，新通报永远轮不到（生产积压 1703 条中 ≥610 条永配不上）。纯源码断言，不连库。
+  """
+  import inspect
+
+  src = inspect.getsource(source.pending_reports)
+  assert 'event_log_id IS NULL' in src
+  assert 'event_time IS NOT NULL' in src
+  assert 'ORDER BY create_time DESC' in src
+  assert 'ORDER BY create_time LIMIT' not in src   # 不再按升序取最老
+  # 存量重出用的定向窗口：start_s/end_s 都给时按 create_time 归窗
+  assert 'create_time >= %s AND create_time < %s' in src
+  assert 'start_s is not None and end_s is not None' in src
+
+
+def test_match_window_delegates():
+  """窗口定向匹配与全局匹配共用同一段匹配主体（`_match_rows`），不是另写一套判定。
+
+  存量重出时 `run_incident_task(window=…)` 走 `sync.match_window`，只把候选按
+  `create_time` 归窗，匹配语义（精确同秒/单候选直配/并列交模型）逐字不变。纯源码断言。
+  """
+  import inspect
+
+  win_src = inspect.getsource(sync.match_window)
+  assert 'source.pending_reports' in win_src
+  assert 'start_s=start_s' in win_src and 'end_s=end_s' in win_src
+  assert '_match_rows' in win_src
+  assert '_match_lock' in win_src
+  pend_src = inspect.getsource(sync._match_pending)
+  assert '_match_rows' in pend_src
+  assert 'source.pending_reports(limit)' in pend_src
+
+
+def test_shift_window_replay():
+  """`_shift_window(now)` 能把过去某时刻解析成目标班次（存量重出用）。
+
+  18:00 手动触发取「当日白班」；次日 09:00 取「昨日夜班」。缺省仍取最近已结束班次。
+  """
+  from service.scheduled_task.incident_stats import workflow
+
+  day = workflow._shift_window(datetime(2026, 12, 6, 18, 0, tzinfo=_TZ))
+  assert day[2] == '2026-12-06-d', day
+  night = workflow._shift_window(datetime(2026, 12, 7, 9, 0, tzinfo=_TZ))
+  assert night[2] == '2026-12-06-n', night
+  assert len(workflow._shift_window()) == 5   # 缺省不抛
 
 
 def test_sibling_pick():

@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUpRight, BarChart3, ChevronRight, Download, FileSpreadsheet, Loader2, Moon, RefreshCw,
-  Sun, XCircle,
+  ArrowUpRight, BarChart3, ChevronRight, Clock, Download, FileSpreadsheet, Loader2, Moon,
+  RefreshCw, Sun, XCircle,
 } from 'lucide-react';
+import type { DateRange } from 'react-day-picker';
 import { PlatformShell } from '@/components/platform-shell';
 import { BoardHeader, type Crumb } from '@/components/board-header';
 import { RecordsTable } from '@/components/RecordsTable';
 import { FullScreenOverlay } from '@/components/full-screen-overlay';
+import { FilterSelect, type Opt } from '@/components/filter-select';
+import { DateRangeFilter } from '@/components/date-range-filter';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -16,6 +19,17 @@ import {
   listIncidentPeriods,
   type IncidentParkRun, type IncidentPeriod, type IncidentPeriodSheets,
 } from '@/api/scheduledTasks';
+
+const CADENCE_OPTS: Opt[] = [
+  { value: '', label: '全部班次' }, { value: 'night', label: '夜班' },
+  { value: 'day', label: '白班' },
+];
+
+/** 本地日期 → `YYYY-MM-DD`。**不能用 `toISOString()`**：那是 UTC，东八区会平移到前一天。 */
+function dayStr(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 function fmtShort(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -408,12 +422,21 @@ export default function IncidentStatsPage() {
   const [openPeriod, setOpenPeriod] = useState<IncidentPeriod | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [range, setRange] = useState<DateRange>();
+  const [cadence, setCadence] = useState('');
+
+  const filtered = Boolean(range?.from || cadence);
 
   const load = async () => {
     setLoading(true);
     setError('');
     try {
-      setPeriods(await listIncidentPeriods(12));
+      setPeriods(await listIncidentPeriods({
+        periods: filtered ? undefined : 12,
+        start: range?.from ? dayStr(range.from) : undefined,
+        end: range?.to ? dayStr(range.to) : undefined,
+        cadence: cadence || undefined,
+      }));
     } catch {
       setPeriods([]);
       setError('加载失败，请刷新重试');
@@ -422,7 +445,7 @@ export default function IncidentStatsPage() {
     }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [range, cadence]);
 
   const latest = periods[0] ?? null;
 
@@ -446,9 +469,27 @@ export default function IncidentStatsPage() {
         />
       )}
       <div className="space-y-4">
-        {error && <p className="text-sm text-destructive">{error}</p>}
-        {loading && !periods.length ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-sm">
+          <DateRangeFilter value={range} onChange={setRange} />
+          <FilterSelect
+            icon={Clock} ariaLabel="按班次筛选"
+            value={cadence} options={CADENCE_OPTS}
+            onChange={(v) => setCadence(String(v))}
+          />
+          <span className="ml-auto px-1 text-xs tabular-nums text-muted-foreground">
+            共 {periods.length} 期
+          </span>
+        </div>
+
+        {error ? (
+          <p className="text-sm text-destructive">{error}</p>
+        ) : loading && !periods.length ? (
           <PageSkeleton />
+        ) : filtered && !periods.length ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border bg-card/60 px-6 py-12 text-center">
+            <FileSpreadsheet className="size-8 text-muted-foreground/50" />
+            <p className="text-sm text-muted-foreground">该筛选条件下没有产出</p>
+          </div>
         ) : (
           <>
             <IncidentHero period={latest} onOpen={setOpenPeriod} />

@@ -413,23 +413,39 @@ def update_match(report_id: int, event_log_id: str, score: int, detail: str = ''
     repo.close()
 
 
-def pending_reports(limit: int = 500) -> list[dict]:
-  """未匹配的通报（只取速报/首报，按时间升序）。
+def pending_reports(limit: int = 500, *, start_s: int | None = None,
+                    end_s: int | None = None) -> list[dict]:
+  """未匹配的通报（只取速报/首报，按发送时间**倒序**）。
+
+  两个约束都是为了让「永远配不上的行」不再堵队列：`pending_reports` 原先按
+  `create_time ASC` 取**最老** N 条，而积压里有一批根本配不上的（没接 DCIM 的园区、
+  没解析出发生时间的报文），它们每轮被取出又配不上、原地不动，后到的可匹配通报
+  永远轮不到。改法：① 排除 `event_time IS NULL`（`match_one` 一步就 return，占名额
+  无意义）；② 改取**最新**的，新通报即时匹配、老而配不上的沉底。
+
+  `start_s`/`end_s` 都给时按 `create_time` 归窗（与 `load_reports` 的行选择口径一致）——
+  供存量重出时定向重配某一班次/窗口的报文，不必靠全局队列排到它们。
 
   `llm_tried_at` 非空 = 已经让模型仲裁过一次（判不出也留空），别再重复烧钱；
   结构信号重试**不受它影响**（迟到告警仍能被配上）。
   """
+  sql = (
+    'SELECT id, chat_id, cluster, kind, create_time, event_time, text, report_value,'
+    '       llm_tried_at'
+    '  FROM dcim_incident_reports'
+    " WHERE event_log_id IS NULL AND kind IN ('sos', 'first')"
+    '   AND event_time IS NOT NULL'
+  )
+  params: list = []
+  if start_s is not None and end_s is not None:
+    sql += '   AND create_time >= %s AND create_time < %s'
+    params += [start_s, end_s]
+  sql += ' ORDER BY create_time DESC LIMIT %s'
+  params.append(limit)
   repo = _repo()
   try:
     with repo.conn.cursor() as cur:
-      cur.execute(
-        'SELECT id, chat_id, cluster, kind, create_time, event_time, text, report_value,'
-        '       llm_tried_at'
-        '  FROM dcim_incident_reports'
-        " WHERE event_log_id IS NULL AND kind IN ('sos', 'first')"
-        ' ORDER BY create_time LIMIT %s',
-        (limit,),
-      )
+      cur.execute(sql, tuple(params))
       return list(cur.fetchall())
   finally:
     repo.close()

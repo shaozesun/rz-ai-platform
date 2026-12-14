@@ -259,6 +259,51 @@ def is_ewatch(text: str) -> bool:
   return bool(_EWATCH_RE.search(text or ''))
 
 
+def _ewatch_field(text: str, name: str) -> str:
+  """取 eWatch 单字段原值：截到下一个字段标签 / 行尾（同 `_EWATCH_TIME_RE` 的截断口径）。"""
+  pattern = (name + r'\s*[:：]\s*(.+?)(?=\s*' + _EWATCH_NEXT_LABEL + r'\s*[:：]|\n|$)')
+  hit = re.search(pattern, _norm(text or ''))
+  return hit.group(1).strip() if hit else ''
+
+
+def _ewatch_desc(value: str) -> str:
+  """`rz6241 (润泽信息港 …)` → 括号内可读描述；无括号取原值。
+
+  eWatch 的 `对象/机房` 常写成「代码 (可读描述)」，代码本身不配进报表，只取描述。
+  """
+  hit = re.search(r'[\(（]([^\)）]+)[\)）]', value or '')
+  return (hit.group(1) if hit else (value or '')).strip()
+
+
+def _ewatch_metric(value: str) -> str:
+  """监控项只取中文主段：去掉括号 / 破折号之后的英文尾巴，避免 `event_type` 的
+  `[-－—]` 兜底切出英文垃圾。
+
+  真实 eWatch 报文里英文尾巴用**破折号**分隔（`UPS铅酸电池_单体电压绝对值_4V<浮充电压<13V
+  -UPS lead-acid battery: single cell voltage…`），不是括号；只在破折号后接英文字母、
+  且前半段含中文时才截断——纯英文监控项（`BranchPower`）无中文段，原样返回。
+  """
+  v = re.split(r'[\(（]', value or '', 1)[0].strip()
+  if re.search(r'[\u4e00-\u9fff]', v):
+    v = re.split(r'\s*[-－—]\s*[A-Za-z]', v, 1)[0].strip()
+  return v
+
+
+def parse_ewatch(text: str) -> dict:
+  """eWatch 推送 → {对象/机房/监控项/级别}（去括号取可读描述、监控项取中文段）。
+
+  非 eWatch 返回 {}。仅用于「匹配不到告警」时回填地点/名称/类型，不参与匹配。
+  """
+  if not is_ewatch(text):
+    return {}
+  return {
+    '对象': _ewatch_desc(_ewatch_field(text, '对象')),
+    '机房': _ewatch_desc(_ewatch_field(text, '机房')),
+    '监控项': _ewatch_metric(_ewatch_field(text, '监控项')),
+    '级别': _ewatch_field(text, '级别'),
+  }
+
+
 def classify(text: str, chat_id: str = '') -> str:
   """正文 → change(变更通知) | sos(速报) | first(首报/通报) | other。
 

@@ -117,11 +117,11 @@ def test_summarize_calls_model_with_three_samples():
     {'ticketNo': 'T3', 'fields': {'原因分析': '软件告警'}},
   ])
   reply = ('{"rows":[{"工单编号":"T1","故障名称":"故障T1",'
-           '"关键过程":"处置及时","超时情况":"实际作业耗时长"}],"总结":"接线不良。"}')
+           '"关键过程":"处置及时","超时情况":"实际处置耗时较长"}],"总结":"接线不良。"}')
   with _fake_model(reply=reply) as calls:
     out = asyncio.run(overdue.summarize(stats, details))
   assert out == {'rows': [{'ticketNo': 'T1', 'projectName': '故障T1',
-                           'process': '处置及时', 'status': '实际作业耗时长'}],
+                           'process': '处置及时', 'status': '实际处置耗时较长'}],
                  'summary': '接线不良。'}, out
   assert len(calls) == 1 and calls[0]['caller'] == 'breakdown_overdue', calls
   assert calls[0].get('json_mode') is True, calls
@@ -131,11 +131,11 @@ def test_parse_summary_robust():
   """JSON 解析：直接对象、代码围栏、字段别名 拖延原因→关键过程、垃圾串→空。"""
   import json
   good = json.dumps({'rows': [{'工单编号': 'T1', '故障名称': 'F1',
-                              '拖延原因': '等备件', '超时情况': '正常等待外部'}],
+                              '拖延原因': '等备件', '超时情况': '等待外部支持'}],
                      '总结': '多为等备件'}, ensure_ascii=False)
   assert overdue._parse_summary(f'```json\n{good}\n```') == {
     'rows': [{'ticketNo': 'T1', 'projectName': 'F1',
-              'process': '等备件', 'status': '正常等待外部'}], 'summary': '多为等备件'}
+              'process': '等备件', 'status': '等待外部支持'}], 'summary': '多为等备件'}
   assert overdue._parse_summary('不是 JSON') == {}
   assert overdue._parse_summary('{"rows":[],"总结":""}') == {}
 

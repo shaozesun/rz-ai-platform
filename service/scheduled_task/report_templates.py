@@ -51,8 +51,9 @@ _PERSONNEL_CLOCK = {
   '重庆': (22, 50),
   'nationwide': (22, 55),
 }
-# cron 星期字段：0=周日 … 4=周四（仅人员周报；工单周报仍走 PERIODS['weekly']['dow']=周一）
-_PERSONNEL_WEEKLY_DOW = 5
+# cron 星期字段：0=周日 … 6=周六（仅人员周报；工单周报仍走 PERIODS['weekly']['dow']=周一）
+_PERSONNEL_WEEKLY_DOW = 1
+_CRON_DOW_LABELS = ('日', '一', '二', '三', '四', '五', '六')
 _PARK_SLOTS = 30   # 30 × 5 = 150 分钟 → 04:00–06:25
 
 # 工单类型（报告主体）
@@ -218,7 +219,10 @@ def preset_frequency(key: str) -> str:
   cron = preset_cron(key).split()
   minute, hour = int(cron[0]), int(cron[1])
   day = PERIODS[period]['day_of_month']
-  when = f'每月 {day} 日' if day else '每周一'
+  if day:
+    when = f'每月 {day} 日'
+  else:
+    when = f'每周{_CRON_DOW_LABELS[int(cron[4]) % 7]}'
   window = '上一个自然周' if period == 'weekly' else '上一个自然月'
   extra = '；1 日为周一时顺延到周二同一时刻' if _t == 'personnel' and period == 'monthly' else ''
   return f'{when} {hour:02d}:{minute:02d}（{window}{extra}）'
@@ -371,7 +375,7 @@ def preset_meta(key: str, name: str = '') -> dict | None:
   space_label = '全国' if park == _NATIONWIDE else f'{park}园区'
   if ticket_id == 'training':
     from config.settings import settings
-    space_label = '全国各园区' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('廊坊润泽园区' if settings.TRAINING_DEPARTMENTS_FILE else '廊坊园区 / 运维部')
+    space_label = '全国' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('廊坊润泽园区' if settings.TRAINING_DEPARTMENTS_FILE else '廊坊园区 / 运维部')
   return {
     'key': key,
     'name': name or preset_name(ticket_id, park, period),
@@ -381,7 +385,7 @@ def preset_meta(key: str, name: str = '') -> dict | None:
     'space': 'nationwide' if park == _NATIONWIDE else 'by_park',
     'space_label': space_label,
     'park': park,               # 'nationwide' 或园区短名
-    'park_label': ('全国各园区' if park == _NATIONWIDE else f'{park}园区') if ticket_id == 'training' else space_label,
+    'park_label': ('全国' if park == _NATIONWIDE else f'{park}园区') if ticket_id == 'training' else space_label,
     'period': period,
     'period_label': PERIODS[period]['label'],
     'capability_id': _TICKET_BY_ID[ticket_id]['capability'],

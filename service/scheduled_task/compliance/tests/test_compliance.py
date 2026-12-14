@@ -35,13 +35,13 @@ def _at(day: date, hour: int, minute: int) -> datetime:
 def test_shift_window() -> None:
   today = date(2026, 10, 27)
 
-  # cron 09:00 → 夜班（昨日 17:30 ~ 今日 08:30）
+  # cron 09:00 → 夜班（昨日 17:30 ~ 今日 08:30，期号=开始日=昨日）
   win = checks.shift_window(_at(today, 9, 0))
   _ok(win['kind'] == 'night', '09:00 取夜班')
-  _ok(win['key'] == '2026-10-27-n', '09:00 期号 = 结束日 + n')
+  _ok(win['key'] == '2026-10-26-n', '09:00 期号 = 开始日 + n')
   _ok(win['start'] == _at(date(2026, 10, 26), 17, 30), '夜班起点 10-26 17:30')
   _ok(win['end'] == _at(today, 8, 30), '夜班终点 10-27 08:30')
-  _ok('2026-10-27 夜班' in win['label'] and '10-26 17:30' in win['label'],
+  _ok('2026-10-26 夜班' in win['label'] and '10-26 17:30' in win['label'],
       '夜班标签含日期与窗口')
 
   # cron 18:00 → 当日白班
@@ -51,20 +51,21 @@ def test_shift_window() -> None:
       '白班窗口 08:30~17:30')
 
   # 手动触发：未结束的班次不查
-  _ok(checks.shift_window(_at(today, 10, 0))['key'] == '2026-10-27-n', '10:00 取夜班')
-  _ok(checks.shift_window(_at(today, 16, 0))['key'] == '2026-10-27-n', '16:00 取夜班')
+  _ok(checks.shift_window(_at(today, 10, 0))['key'] == '2026-10-26-n', '10:00 取夜班')
+  _ok(checks.shift_window(_at(today, 16, 0))['key'] == '2026-10-26-n', '16:00 取夜班')
   _ok(checks.shift_window(_at(today, 2, 0))['key'] == '2026-10-26-d',
       '02:00 取昨日白班（夜班尚未结束）')
-  _ok(checks.shift_window(_at(today, 8, 30))['key'] == '2026-10-27-n', '08:30 边界取夜班')
+  _ok(checks.shift_window(_at(today, 8, 30))['key'] == '2026-10-26-n', '08:30 边界取夜班')
   _ok(checks.shift_window(_at(today, 17, 30))['key'] == '2026-10-27-d', '17:30 边界取白班')
 
-  # 指定班次
+  # 指定班次（夜班归属开始日）
   win = checks.shift_window_for('night', date(2026, 1, 1))
-  _ok(win['key'] == '2026-01-01-n', '跨年夜班期号')
-  _ok(win['start'] == _at(date(2025, 12, 31), 17, 30), '跨年夜班起点')
+  _ok(win['key'] == '2026-01-01-n', '夜班期号=开始日')
+  _ok(win['start'] == _at(date(2026, 1, 1), 17, 30), '夜班开始日 17:30')
+  _ok(win['end'] == _at(date(2026, 1, 2), 8, 30), '夜班跨日到次日 08:30')
 
-  _ok(checks.latest_end_day('night', _at(today, 2, 0)) == date(2026, 10, 26),
-      'latest_end_day 夜班跨零点')
+  _ok(checks.latest_end_day('night', _at(today, 2, 0)) == date(2026, 10, 25),
+      'latest_end_day 夜班返回开始日（跨零点）')
   _ok(checks.latest_end_day('day', _at(today, 18, 0)) == today,
       'latest_end_day 白班已结束')
 

@@ -300,8 +300,10 @@ export interface IncidentPeriod {
   failed: number;
 }
 
-export async function listIncidentPeriods(periods = 4): Promise<IncidentPeriod[]> {
-  const resp = await client.get('/scheduled-tasks/incidents', { params: { periods } });
+export async function listIncidentPeriods(
+  params: { periods?: number; start?: string; end?: string; cadence?: string } = {},
+): Promise<IncidentPeriod[]> {
+  const resp = await client.get('/scheduled-tasks/incidents', { params });
   return resp.data.data?.periods ?? [];
 }
 
