@@ -33,6 +33,8 @@ pymilvus>=2.4.0
 pypdf>=3.0.0
 docx2txt>=0.7
 openpyxl>=3.1.0
+# 供应商合规检查：老格式 .xls 附件正文解析（xlrd 2.x 仅支持 xls）
+xlrd>=2.0.0
 pandas>=2.0.0
 jieba>=0.42
 # 报告解读的繁体→简体归一（zhconv 纯 Python、无编译依赖、无网络调用）
