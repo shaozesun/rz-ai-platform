@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 PREFIX = 'supplier_compliance__'
 KEY = f'{PREFIX}quarterly'
-NAME = '供应商服务管理季度合规检查'
+NAME = '供应商平台资料季度检查'
 
 
 def enabled() -> bool:
@@ -24,14 +24,13 @@ def is_preset_key(key: str) -> bool:
 
 
 def preset_cron(_key: str = KEY) -> str:
-  return settings.SUPPLIER_COMPLIANCE_CRON or '20 3 1 1,4,7,10 *'
+  return settings.SUPPLIER_COMPLIANCE_CRON
 
 
 def render_prompt(_key: str = KEY) -> str:
   """预设任务必填的指令字段。实际执行走确定性工作流，不消费这段文本。"""
   return ('按部门检查上一季度供应商服务工单（是否关单、详情必填、四类附件），'
           '输出按楼宇分组的问题清单。')
-
 
 async def ensure_supplier_compliance_presets() -> list[str]:
   """启动时幂等建/同步预设（多 worker 用 Redis 选主）。"""
@@ -54,7 +53,7 @@ async def ensure_supplier_compliance_presets() -> list[str]:
       await repo.ensure_system_task(
         KEY,
         name=NAME,
-        description='供应商服务管理季度合规检查：工单检查，按楼宇分组问题清单',
+        description='供应商平台资料季度检查：工单检查，按楼宇分组问题清单',
         cron_expr=preset_cron(KEY),
         prompt=render_prompt(KEY),
         task_mode='normal',
