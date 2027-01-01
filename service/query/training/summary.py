@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -34,7 +35,21 @@ def started_at(plan):
         raise TrainingError('培训缺少开始时间，无法确认所属培训周') from None
 
 
-def release_label(name: str):
+ONBOARDING_CATEGORY = '2594311224548131838'
+ONBOARDING_NOTE = '廊坊综合部新员工入职培训按线上轮次统计。普通补考及分批补考计入首考，补考 2 及以后计入补考。无法据此推算线下首考合格率。'
+
+
+def course_set(row):
+    return tuple(sorted({str(item['course']['id']) for page in row.get('statistics_pages', [])
+                         for item in page.get('courseRecordList', []) if (item.get('course') or {}).get('id')}))
+
+
+def release_label(name):
+    if isinstance(name, dict):
+        if name.get('onboarding'):
+            match = re.search(r'(?:重考|补考)\s*(\d+)(?![\d.])', name['name'])
+            return '补考' if match and int(match[1]) >= 2 else '首考'
+        name = name.get('name')
     # Business rule confirmed by the user: 重考 in the activity name means a retake.
     return '补考' if any(word in (name or '') for word in ('重考', '补考')) else '首考'
 

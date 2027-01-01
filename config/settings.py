@@ -805,6 +805,8 @@ class Settings(BaseSettings):
   TRAINING_PASSWORD: str = '666666'
   TRAINING_TIMEOUT: int = 30
   TRAINING_REPORT_ENABLED: bool = True
+  TRAINING_ROSTER_HIDDEN_NAMES: str = ''  # 周、月、年报人员清单排除项，不改变汇总统计
+  TRAINING_YEARLY_HIDDEN_NAMES: str = ''  # 兼容原有年报配置
   TRAINING_SCOPE_ID: str = 'nationwide'
   TRAINING_DEPARTMENTS_FILE: str = 'config/training/nationwide.json'
   TRAINING_CATEGORY_ID: str = '2598589222428345341'

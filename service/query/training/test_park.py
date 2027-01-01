@@ -37,20 +37,27 @@ class ParkTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock(return_value=dict(page=0,size=0,total=0,planVoList=[]))
         self.assertEqual(await list_plans('1',request=request),[])
 
-    async def test_deduplicates_training_and_does_not_union_departments_plan_weeks(self):
+    async def test_shared_training_counted_once_when_one_linked_week_matches(self):
         start=datetime(2026,11,23,tzinfo=TZ);end=datetime(2026,11,30,tzinfo=TZ)
         activity=dict(id='shared',name='培训主题',createdAt='2026-11-23 10:00:00',startTime='2026-11-23 10:00:00',endTime='2026-11-29 10:00:00')
         async def collect(category,*args,**kwargs):
-            return dict(start=start.isoformat(),end_exclusive=end.isoformat(),activities=[dict(activity=dict(activity),users=[],no_learners=False)])
+            return dict(start=start.isoformat(),end_exclusive=end.isoformat(),activities=[dict(activity=dict(activity),users=[dict(userId="u")],no_learners=False)])
         async def annual(category,*args):
             date='2026-11-23' if category=='1' else '2026-11-16'
-            return dict(items=[dict(id=category,projectName='培训主题',yearPlanTableTimeVos=[dict(startTime=date+' 00:00:00')])])
+            return dict(items=[dict(id=category,projectName='培训主题',yearPlanTableTimeVos=[dict(id=category+'0',startTime=date+' 00:00:00')])])
+        async def request(path,params):
+            if '/time/' not in path:
+                return {'total':1}
+            rid,_,tid = path.split('/')[-3:]
+            return dict(id=tid, yearPlanTableId=rid,
+                        yearPlanTableTimeLinks=[dict(yearPlanTableTimeId=tid,planId='shared')])
         scopes=[dict(name=c,category_id=c,annual_url='https://api.ddbes.com/training/backend/v1/year-plan-table/index',activities_url='https://api.ddbes.com/training/backend/v1/plan/index') for c in ('1','2')]
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'scopes.json';path.write_text(json.dumps(scopes))
-            with patch('service.query.training.park.get',AsyncMock(return_value={'total':1})), patch('service.query.training.park.list_plans',AsyncMock(return_value=[activity])),patch('service.query.training.park.collect',side_effect=collect),patch('service.query.training.park.fetch_plans',side_effect=annual),patch('service.query.training.park.collect_history',AsyncMock(return_value={'groups':[]})):
+            with patch('service.query.training.park.get',side_effect=request), patch('service.query.training.park.list_plans',AsyncMock(return_value=[activity])),patch('service.query.training.park.collect',side_effect=collect),patch('service.query.training.park.fetch_plans',side_effect=annual),patch('service.query.training.park.collect_history',AsyncMock(return_value={'groups':[]})):
                 s=await collect_park(path,start,end,checkpoint_dir=Path(tmp)/'cache')
             self.assertEqual(len(s['activities']),1)
             self.assertEqual(s['activities'][0]['source_departments'],['1','2'])
-            self.assertEqual(s['publication_timing']['unconfirmed'],1)
-            self.assertEqual(s['publication_timing']['matched'],0)
+            self.assertEqual(s['publication_timing']['unconfirmed'],0)
+            self.assertEqual(s['publication_timing']['matched'],1)
+            self.assertEqual(s['publication_timing']['details'][0]['match_basis'],'multiple_weeks')

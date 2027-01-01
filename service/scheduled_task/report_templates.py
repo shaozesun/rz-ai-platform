@@ -167,7 +167,11 @@ def parse_key(key: str) -> tuple[str, str, str] | None:
   """key → (ticket_id, park, period)；格式不符返回 None。"""
   parts = (key or '').split('__')
   if parts[0] == 'training':
-    from service.scheduled_task.training_report import KEY
+    from service.scheduled_task.training_report import KEY, MONTH_KEY, YEAR_KEY
+    if key == YEAR_KEY:
+      return ('training', _NATIONWIDE, 'yearly')
+    if key == MONTH_KEY:
+      return ('training', _NATIONWIDE, 'monthly')
     from config.settings import settings
     return ('training', _NATIONWIDE if settings.TRAINING_SCOPE_ID == 'nationwide' else '廊坊', 'weekly') if key == KEY else None
   if len(parts) != 3 or parts[0] not in _TICKET_BY_ID or parts[2] not in PERIODS:
@@ -191,8 +195,10 @@ def preset_cron(key: str) -> str:
     return '0 3 * * 1'
   ticket_id, park, period = parsed
   if ticket_id == 'training':
-    from service.scheduled_task.training_report import CRON
-    return CRON
+    from service.scheduled_task.training_report import CRON, MONTH_CRON, YEAR_CRON
+    if period == 'yearly':
+      return YEAR_CRON
+    return MONTH_CRON if period == 'monthly' else CRON
   if ticket_id == 'personnel':
     hour, minute = _PERSONNEL_CLOCK.get(park, (21, 5))
     day = PERIODS[period]['day_of_month']
@@ -220,8 +226,10 @@ def preset_cron(key: str) -> str:
 
 def preset_name(ticket_id: str, park: str, period: str, park_name: str = '') -> str:
   if ticket_id == 'training':
-    from service.scheduled_task.training_report import NAME
-    return NAME
+    from service.scheduled_task.training_report import NAME, MONTH_NAME, YEAR_NAME
+    if period == 'yearly':
+      return YEAR_NAME
+    return MONTH_NAME if period == 'monthly' else NAME
   space = '全国' if park == _NATIONWIDE else (park_name or f'{park}园区')
   if ticket_id == 'personnel':
     # 名称本身已是「人员信息报告」，不能再套工单的「分析报告」后缀

@@ -113,7 +113,7 @@ async def collect_presets(
       continue
     if meta['ticket_type'] == 'supplier':
       continue
-    if meta['period'] == 'yearly' and not report_tpl.yearly_enabled():
+    if meta['period'] == 'yearly' and meta['ticket_type'] != 'training' and not report_tpl.yearly_enabled():
       continue
     meta_by_key[key] = meta
     if ticket_type and meta['ticket_type'] not in report_tpl.ticket_type_ids(ticket_type):

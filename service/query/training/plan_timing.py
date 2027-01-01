@@ -1,4 +1,4 @@
-"""First-release week vs annual-plan week only; no coverage or missing-training audit."""
+"""Annual catalog and legacy title matching for diagnostic use only."""
 from collections import Counter
 from datetime import datetime, timedelta
 import re
@@ -159,6 +159,13 @@ def audit(snapshot, annual):
 def conclusion(timing):
     """State publication-week compliance without treating unknown or empty data as success."""
     total = timing['total']
+    if timing.get('method') == 'plan_id':
+        slots = timing['slots']
+        on_time = sum(s['status']=='按期' for s in slots)
+        pending = f"，{timing['unconfirmed']} 场待确认" if timing['unconfirmed'] else ''
+        return (f"上周开始的 {total} 场首考中，{timing['matched']} 场按期，"
+                f"{timing['mismatched']} 场有时间偏差{pending}。"
+                f"上周计划 {len(slots)} 项，按期落实 {on_time} 项。")
     if not total:
         return '上周没有可核对的首考培训活动，暂无发布时间与培训计划的符合性结论。'
     if timing['matched'] == total:

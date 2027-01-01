@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlsplit, parse_qsl
-from collections import Counter
+from .plan_links import load_links, plan_years, reconcile
 from .client import get, TrainingError
 from .summary import TZ, list_plans, collect, reporting_week
-from .plan_timing import fetch_plans, audit
+from .plan_timing import fetch_plans
 from .retake_history import collect_history
 
 
@@ -24,7 +24,6 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
                 if cached['snapshot'].get('selection_field') != 'startTime':
                     cached['snapshot'] = await collect(scope['category_id'], start, end, plans=cached['plans'])
                     cache.write_text(json.dumps(cached, ensure_ascii=False));cache.chmod(0o600)
-                cached['timing'] = audit(cached['snapshot'], cached['annual'])
                 return cached
             checks = {}
             for kind, key in [('annual', 'annual_url'), ('activities', 'activities_url')]:
@@ -37,15 +36,14 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
                 checks[kind] = d['total']
             plans = await list_plans(scope['category_id'])
             snapshot = await collect(scope['category_id'], start, end, plans=plans)
-            annual = await fetch_plans(scope['category_id'], {start.year, (end.date()).year})
-            result = dict(scope=scope, checks=checks, plans=plans, snapshot=snapshot, annual=annual,
-                          timing=audit(snapshot, annual))
+            annual = await fetch_plans(scope['category_id'], plan_years(start, end))
+            result = dict(scope=scope, checks=checks, plans=plans, snapshot=snapshot, annual=annual)
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(result,ensure_ascii=False));cache.chmod(0o600)
             print(f"Verified {scope['name']}: annual={len(annual['items'])}, weekly={len(snapshot['activities'])}",flush=True)
             return result
     departments = await asyncio.gather(*(department(s) for s in scopes))
-    plans, rows, excluded, timing = {}, {}, {}, {}
+    plans, rows, excluded, scopes_for_audit = {}, {}, {}, []
     for d in departments:
         name=d['scope']['name']
         for p in d['plans']: plans[p['id']]={**p, 'report_department': name}
@@ -58,12 +56,8 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
                 rows[aid].setdefault('source_departments',[])
                 if name not in rows[aid]['source_departments']:rows[aid]['source_departments'].append(name)
         for row in d['snapshot'].get('excluded_activities',[]):excluded[row['activity']['id']]=row
-        for item in d['timing']['details']:
-            item = {**item, 'department': name}
-            aid=item['activity_id']
-            if aid in timing and timing[aid]['status'] != item['status']:
-                timing[aid]={**item,'status':'待确认','reason':'跨部门计划核对结果不一致'}
-            else:timing.setdefault(aid,item)
+        scopes_for_audit.append(dict(**d['scope'], annual=d['annual'], listed=d['plans'],
+                                     ids=[r['activity']['id'] for r in d['snapshot']['activities']]))
     snapshot = reporting_week(dict(category_id=scope_id,start=start.isoformat(),end_exclusive=end.isoformat(),
             snapshot_at=datetime.now(TZ).isoformat(),activities=list(rows.values()),excluded_activities=list(excluded.values())))
     snapshot['park_overview'] = []
@@ -75,11 +69,13 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
         supplied_url_totals=d['checks'],annual_count=len(d['annual']['items']),weekly_count=len(d['snapshot']['activities'])) for d in departments]
     snapshot['no_plan_departments']=[d['scope']['name'] for d in departments if not d['annual']['items']]
     snapshot['annual_plan']={'departments':[dict(name=d['scope']['name'],**d['annual']) for d in departments]}
-    counts=Counter(i['status'] for i in timing.values());groups={}
-    for i in timing.values():
-        key=(i['project'] or '培训类待确认',i['published_week'],tuple(i['planned_weeks']),i['status'])
-        g=groups.setdefault(key,dict(project=key[0],published_week=key[1],planned_weeks=list(key[2]),status=key[3],count=0));g['count']+=1
-    snapshot['publication_timing']=dict(total=len(timing),matched=counts['符合'],mismatched=counts['不符合'],unconfirmed=counts['待确认'],details=list(timing.values()),groups=list(groups.values()))
+    evidence = {**rows, **excluded}
+    await load_links(scopes_for_audit, plans, evidence, start, end, get)
+    snapshot['publication_timing'] = reconcile(scopes_for_audit, evidence, start, end)
+    for d in departments:
+        for plan in d['plans']:
+            if plans[plan['id']].get('onboarding'):
+                plan['onboarding'] = True
     if include_previous:
         from .comparison import previous_week
         snapshot['previous_week'] = await previous_week(snapshot, departments)

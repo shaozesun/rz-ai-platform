@@ -3,6 +3,7 @@ import {
   Loader2, ArrowLeft, RefreshCw, ChevronDown, Clock,
   FileText, Layers, CalendarRange, CheckCircle2, XCircle, Download,
 } from 'lucide-react';
+import { TrainingReview } from '@/components/training-review';
 import { PlatformShell } from '@/components/platform-shell';
 import { FilterSelect, type Opt } from '@/components/filter-select';
 import { Card, CardContent } from '@/components/ui/card';
@@ -224,9 +225,9 @@ export default function AnalysisReportsPage() {
     return (
       // 整窗查看器：详情**不套 PlatformShell**（用户要求"点进去不做左侧导航栏，只显示查看器"），
       // 改为覆盖整个浏览器窗口的浮层（同 FileCard / ArtifactPanel 的全屏预览写法）。
-      // 刻意不显示报告标题与下载按钮，只留「返回目录」这一条出入口。
+      // 仅提供当前报告已有的明细与原始数据。
       <div className="fixed inset-0 z-[60] flex flex-col bg-background">
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
           <Button size="sm" variant="ghost" onClick={closeRun}>
             <ArrowLeft className="size-4" /> 返回目录
           </Button>
@@ -234,6 +235,9 @@ export default function AnalysisReportsPage() {
             <Button size="sm" variant="outline" onClick={() => void downloadReport(detail.run)}>
               <Download className="size-4" /> 下载
             </Button>
+          )}
+          {detail.run.artifact_urls?.some((u) => u.endsWith('/training-review.json')) && (
+            <TrainingReview key={detail.run.run_id} runId={detail.run.run_id} />
           )}
           {detail.run.artifact_urls?.some((u) => u.endsWith('/training-source.json')) && (
             <Button size="sm" variant="outline" onClick={() => void downloadSource(detail.run)}>

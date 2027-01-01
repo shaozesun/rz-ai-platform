@@ -26,12 +26,23 @@ class RetakeHistoryTests(unittest.IsolatedAsyncioTestCase):
             r = indexed[aid]
             # Force pagination to test retention of every person's status.
             return dict(plan={'id': aid}, userStatisticsCount=len(r['users']),
+                        courseRecordList=r.get('courses',[]),
                         userStatisticsList=r['users'][params['page']-1:params['page']])
 
         s = snapshot(seeds)
         s['out_of_period_activities'] = outside or []
         result = await collect_history(s, [r['activity'] for r in rows], request=request)
         return result, calls
+
+    async def test_onboarding_second_round_is_first_repeat(self):
+        rows = [attempt('a','第二批补考-岗位职责','2026-11-16 08:00:00',[('u',False)]),
+                attempt('b','补考 2-岗位职责','2026-11-23 08:00:00',[('u',False),('v',False)])]
+        for r in rows:
+            r['activity'].update(onboarding=True,endTime='2026-11-27 09:00:00')
+            r['courses']=[dict(course=dict(id=1))]
+        h,_ = await self.gather_history(rows,[rows[-1]])
+        h['snapshot_at']='2026-11-30T08:00:00+08:00'
+        self.assertEqual(unresolved_history(h)['groups'][0]['unresolved_user_ids'],['u'])
 
     async def test_cross_week_all_attempts_and_pending_people_paginated(self):
         rows = [attempt('first', 'A1水泵（46周）', '2026-11-09 08:00:00', [('u1', False), ('u2', False)]),

@@ -70,16 +70,17 @@ def analyze(snapshot):
     activities, pending, unknown = [], [], []
     for row in snapshot['activities']:
         p = row['activity']
-        aid, kind, state = p['id'], release_label(p['name']), phase(p, as_of)
+        aid, kind, state = p['id'], release_label(p), phase(p, as_of)
         local = bucket()
         for b in (overview, by_type[kind], by_phase[state]):
             b['activities'].add(aid)
         published[p['createdAt'][:10]] += 1
         creators[(p.get('createUserId', ''), p.get('createUserName') or '未提供')] += 1
         for user in row['users']:
-            dept = user.get('deptName') or '部门未提供'
-            if p.get('report_park'):
-                dept = p['report_park'] + ' / ' + dept
+            dept = user.get('personnel_department') or user.get('deptName') or '部门未提供'
+            park = user.get('personnel_park')
+            if park and not dept.startswith((park + '/', park + ' / ')):
+                dept = park + ' / ' + dept
             for b in (overview, local, by_type[kind], by_phase[state], departments[dept]):
                 add(b, aid, user, state == '已到期')
             entry = {'activity_id': aid, 'activity': p['name'], 'type': kind, 'phase': state,
@@ -135,7 +136,7 @@ def analyze(snapshot):
             'activities': activities, 'pending': pending, 'unknown': unknown, 'followup': followup,
             'exception_rows': exceptions,
             'retake_history': snapshot.get('retake_history'),
-            'definitions': {'type': '名称含重考或补考为补考，其余为首考',
+            'definitions': {'type': '普通培训按重考或补考标记区分，廊坊综合部入职培训按线上轮次区分',
                             'pass': '业务确认培训合格等于考试合格，按人员 isCompletion=true 统计合格人次',
                             'denominator': '应参训名单人次；非实际已参加考试人数，未合格包括待考/未通过，现有字段无法区分',
                             'snapshot': '合格状态为取数时快照，不代表历史截止时状态或首次考试一次通过率'}}
